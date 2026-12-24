@@ -1,0 +1,13 @@
+.gradle/
+.idea/
+build/
+local.properties
+*.iml
+*.apk
+*.aab
+*.jar
+*.onnx
+*.zip
+.DS_Store
+
+!gradle/wrapper/gradle-wrapper.jar
