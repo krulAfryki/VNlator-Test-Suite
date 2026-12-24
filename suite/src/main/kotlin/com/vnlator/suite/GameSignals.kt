@@ -81,30 +81,32 @@ class LogFacts(private val clock: () -> Long = System::currentTimeMillis) {
     }
 }
 
-/** CPU use, decoder threads and open movie files of the game's processes, from /proc. No Android code. */
+/** CPU use and load per thread, decoder threads and open movie files of the game's processes, from /proc. No Android code. */
 class ProcessFacts(private val movieFiles: Set<String> = emptySet(), private val root: File = File("/proc"),
                    private val ticksPerSecond: Long = 100) {
-    /** [threads] tells a busy loop from a stuck call; null on the first sample. */
+    /** [threads] is null until there is a sample to compare with. */
     class Sample(val cpu: Double, val movie: MovieSignal?, val running: Boolean, val threads: ThreadLoad? = null)
 
     private val proc = ProcThreads(root)
     private var before = emptyMap<Int, Long>()
-    private var uninterruptible = emptySet<Int>()
     private var beforeAt = 0L
+    private var waiting = emptySet<Int>()
 
     /** [logName]: the movie Wine's log named lately, used when no file is open. */
     fun sample(pids: Collection<Int>, nowMs: Long, logName: String): Sample {
         val threads = pids.flatMap { proc.threads(it) }
         val ticks = threads.associate { it.tid to it.ticks }
         val used = ticks.entries.sumOf { (tid, t) -> maxOf(0, t - (before[tid] ?: t)) }
-        val percent = if (before.isEmpty() || nowMs <= beforeAt) 0.0 else 1000.0 / (nowMs - beforeAt) * 100 / ticksPerSecond
-        val cpu = if (before.isEmpty() || nowMs <= beforeAt) -1.0 else used * percent
-        val busiest = threads.maxByOrNull { maxOf(0, it.ticks - (before[it.tid] ?: it.ticks)) }
-        // In uninterruptible sleep for two samples in a row: a call into the system that does not come back.
-        val sleeping = threads.filter { it.state == 'D' }.mapTo(HashSet()) { it.tid }
-        val load = if (cpu < 0 || busiest == null) null else ThreadLoad(maxOf(0, busiest.ticks - (before[busiest.tid] ?: busiest.ticks)) * percent,
-            busiest.name, sleeping.any { it in uninterruptible })
-        uninterruptible = sleeping
+        val measured = before.isNotEmpty() && nowMs > beforeAt
+        fun percent(t: Long) = t * 1000.0 / (nowMs - beforeAt) * 100 / ticksPerSecond
+        val cpu = if (measured) percent(used) else -1.0
+        // D: waiting in the kernel without being interruptible; twice in a row it is more than a short read.
+        val blocked = threads.filter { it.state == 'D' }.mapTo(HashSet()) { it.tid }
+        val load = if (!measured || threads.isEmpty()) null else {
+            val busiest = threads.maxByOrNull { it.ticks - (before[it.tid] ?: it.ticks) }!!
+            ThreadLoad(percent(maxOf(0, busiest.ticks - (before[busiest.tid] ?: busiest.ticks))), busiest.name, blocked.any { it in waiting })
+        }
+        waiting = blocked
         before = ticks
         beforeAt = nowMs
         val format = MovieThreads.format(threads.map { it.name })

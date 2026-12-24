@@ -15,8 +15,10 @@ object Watch {
 
 /** When one start of a game is over. All times are of the game being watched, without pauses. */
 object EndRules {
-    const val NO_WINDOW_MS = 150_000L
-    const val NO_PICTURE_MS = 90_000L
+    // HangWatch ends most of these earlier; what is here holds when it cannot tell (load unknown), and must not
+    // come before HangWatch's patience with a busy game.
+    const val NO_WINDOW_MS = 130_000L
+    const val NO_PICTURE_MS = 120_000L
     const val STILL_IDLE_MS = 90_000L
     const val STILL_MS = 240_000L
     const val DDRAW_MS = 30_000L
@@ -37,14 +39,24 @@ object EndRules {
         /** When a picture that was not one-coloured was last there; negative: never. */
         val pictureAtMs: Long,
         /** When DirectDraw was reported broken; negative: it was not. */
-        val ddrawAtMs: Long
+        val ddrawAtMs: Long,
+        /** What CrashFacts, or else HangWatch, found. */
+        val verdict: HangVerdict? = null
     )
 
-    /** [hung]: the game itself stands. [stuck]: the game lives, the player found no way on. */
-    data class End(val why: String, val hung: Boolean = false, val stuck: Boolean = false)
+    /**
+     * [hung]: the game itself stands. [stuck]: the game lives, the player found no way on. [crashed]: it crashed
+     * or shows a fatal error, though its process may still be there.
+     */
+    data class End(val why: String, val hung: Boolean = false, val stuck: Boolean = false, val crashed: Boolean = false)
 
     fun decide(n: Now): End? {
         val window = n.windowAtMs >= 0
+        n.verdict?.let {
+            val crashed = it.kind == HangVerdict.Kind.CRASHED || it.kind == HangVerdict.Kind.ERROR_BOX
+            // A finished test stays finished: only a crash says more than that.
+            if (crashed || !n.finished) return End(it.why, hung = !crashed, crashed = crashed)
+        }
         return when {
             n.gone -> End("the program ended")
             n.finished -> End("finished")
