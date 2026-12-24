@@ -131,6 +131,85 @@ object ScreenAnalysis {
     /** The same screen, apart from small movement (petals, a blinking mark, a line of text). */
     fun similar(a: Thumb, b: Thumb, limit: Double = 0.12) = changed(a, b, 24) <= limit
 
+    /** [frame] with its darkest part made black and its brightest white. */
+    fun stretch(frame: Frame): Frame {
+        val histogram = IntArray(256)
+        fun luma(p: Int) = ((p shr 16 and 255) * 77 + (p shr 8 and 255) * 150 + (p and 255) * 29) shr 8
+        for (p in frame.pixels) histogram[luma(p)]++
+        fun at(share: Double): Int {
+            var n = 0
+            for (v in 0..255) {
+                n += histogram[v]
+                if (n >= frame.pixels.size * share) return v
+            }
+            return 255
+        }
+        val low = at(0.03)
+        val range = max(40, at(0.97) - low)
+        val table = IntArray(256) { ((it - low) * 255 / range).coerceIn(0, 255) }
+        return Frame(frame.width, frame.height, IntArray(frame.pixels.size) {
+            val p = frame.pixels[it]
+            -0x1000000 or (table[p shr 16 and 255] shl 16) or (table[p shr 8 and 255] shl 8) or table[p and 255]
+        })
+    }
+
+    /**
+     * Small busy patches that may be lettering, for the pointer to try first: patches that share a row or a column
+     * with others (a menu) come first. Fractions of the picture.
+     */
+    fun textBlobs(t: Thumb, max: Int = 16): List<Pair<Float, Float>> {
+        val cols = t.cols
+        val rows = t.rows
+        val busy = BooleanArray(t.rgb.size)
+        for (row in 0 until rows - 1) for (col in 0 until cols - 1) {
+            val i = row * cols + col
+            busy[i] = abs(t.luma[i] - t.luma[i + 1]) > 30 || abs(t.luma[i] - t.luma[i + cols]) > 30
+        }
+        val blobs = ArrayList<Area>()
+        val queue = ArrayDeque<Int>()
+        for (first in busy.indices) {
+            if (!busy[first]) continue
+            busy[first] = false
+            queue.add(first)
+            var left = cols
+            var right = 0
+            var top = rows
+            var bottom = 0
+            var n = 0
+            while (queue.isNotEmpty()) {
+                val i = queue.removeFirst()
+                val col = i % cols
+                val row = i / cols
+                n++
+                left = min(left, col)
+                right = max(right, col + 1)
+                top = min(top, row)
+                bottom = max(bottom, row + 1)
+                // One cell of gap between letters.
+                for (dr in -1..1) for (dc in -2..2) {
+                    val c = col + dc
+                    val r = row + dr
+                    if (c < 0 || r < 0 || c >= cols || r >= rows) continue
+                    val j = r * cols + c
+                    if (busy[j]) {
+                        busy[j] = false
+                        queue.add(j)
+                    }
+                }
+            }
+            val w = right - left
+            val h = bottom - top
+            if (n >= 5 && w in 2..cols * 2 / 5 && h in 2..rows * 2 / 5 && n * 3 >= w * h) {
+                blobs.add(Area(left.toFloat() / cols, top.toFloat() / rows, right.toFloat() / cols, bottom.toFloat() / rows))
+            }
+        }
+        fun partners(a: Area) = blobs.count {
+            it !== a && (abs(it.centerY - a.centerY) < 0.03f && abs(it.height - a.height) < 0.05f ||
+                abs(it.centerX - a.centerX) < 0.03f && abs(it.width - a.width) < 0.08f)
+        }
+        return blobs.sortedByDescending { min(partners(it), 4) }.take(max).map { it.centerX to it.centerY }
+    }
+
     /**
      * What moving the pointer to ([x], [y]) did: the area that changed around it between [before] and [after], or
      * null when nothing that looks like a button lit up. Cells in [moving] (the picture moves there by itself) and

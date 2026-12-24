@@ -3,17 +3,21 @@ package com.vnlator.suite
 /**
  * Finds buttons without reading: moves the pointer over a grid and sees where the picture answers. Call [next] with
  * the picture after each move until it returns null, then ask for [entries]. [known]: buttons an earlier probe of the
- * same screen found.
+ * same screen found. [first]: places that look like lettering, tried before the grid.
  */
-class HoverProbe(val choicesOnly: Boolean, private val known: List<Area> = emptyList()) {
+class HoverProbe(
+    val choicesOnly: Boolean, private val known: List<Area> = emptyList(), private val first: List<Pair<Float, Float>> = emptyList()
+) {
     /** Coarse first: most menus are found in the first pass, small or thin entries in the later ones. */
     private val points: List<Pair<Float, Float>> = if (choicesOnly) {
         listOf(0.5f, 0.36f).flatMap { x -> (0..9).map { x to 0.15f + it * 0.058f } }
     } else {
         fun pass(xs: List<Float>, top: Float) = xs.flatMap { x -> (0..7).map { x to top + it * 0.11f } }
-        val main = listOf(0.5f, 0.82f, 0.18f, 0.66f, 0.34f, 0.92f, 0.08f)
+        val main = listOf(0.82f, 0.18f, 0.66f, 0.34f, 0.92f, 0.08f)
         val between = listOf(0.74f, 0.26f, 0.58f, 0.42f)
-        pass(main, 0.13f) + pass(main, 0.185f) + pass(between, 0.16f)
+        // Menus laid out sideways sit low; the rows of the grid above step over thin ones.
+        val rows = listOf(0.92f, 0.82f, 0.62f, 0.72f).flatMap { y -> (0..8).map { 0.1f + it * 0.1f to y } }
+        first + pass(listOf(0.5f), 0.13f) + rows + pass(main, 0.13f) + pass(listOf(0.5f) + main, 0.185f) + pass(between, 0.16f)
     }
     private var index = -1
     private var sinceFound = 0
@@ -98,7 +102,7 @@ class HoverProbe(val choicesOnly: Boolean, private val known: List<Area> = empty
     private fun move(): List<Act>? {
         while (++index < points.size) {
             // A menu is known and nothing new has turned up for a while: enough.
-            if (known.isEmpty() && found.size >= 2 && sinceFound >= 28) return null
+            if (known.isEmpty() && found.size >= 2 && sinceFound >= 40) return null
             val (x, y) = points[index]
             // Inside a button that is known already.
             if (found.any { it.contains(x, y) }) continue

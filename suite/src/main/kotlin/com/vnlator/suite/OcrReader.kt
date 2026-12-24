@@ -2,13 +2,14 @@ package com.vnlator.suite
 
 import java.io.File
 import java.text.Normalizer
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
  * [TextReader] with the PP-OCR mobile models (PaddleOCR, Apache 2.0) on ONNX Runtime: a detector finds lines of text,
- * a recognizer reads each of them. Horizontal text only. The models load on the first [read]. When a model or the
+ * a recognizer reads each of them; a line that runs downwards is turned or unstacked first. The models load on the first [read]. When a model or the
  * ONNX Runtime library is missing, [read] returns an empty list and says so once.
  */
 class OcrReader(
@@ -122,12 +123,60 @@ class OcrReader(
             val y0 = (box.top * frame.height / h).toInt().coerceIn(0, frame.height - 1)
             val x1 = kotlin.math.ceil(box.right * frame.width / w).toInt().coerceIn(x0 + 1, frame.width)
             val y1 = kotlin.math.ceil(box.bottom * frame.height / h).toInt().coerceIn(y0 + 1, frame.height)
-            val (text, score) = recognize(nets, frame, x0, y0, x1, y1)
+            var read = recognize(nets, frame, x0, y0, x1, y1)
+            // Somewhat taller than wide and hardly anything in it: perhaps a short column with small print beside it.
+            val tall = (y1 - y0).toFloat() / (x1 - x0)
+            if (tall > TALL && tall < SENTENCE || tall > UPRIGHT && tall <= TALL && read.first.length < 2) read = downwards(nets, frame, x0, y0, x1, y1, read)
+            val (text, score) = read
             if (text.isEmpty() || score < options.minScore) continue
             lines.add(TextBox(text, x0.toFloat() / frame.width, y0.toFloat() / frame.height,
                 x1.toFloat() / frame.width, y1.toFloat() / frame.height, score))
         }
-        return lines
+        return joinColumns(lines, frame.width, frame.height)
+    }
+
+    /**
+     * A tall box: upright characters one below the other (Japanese and Chinese menus) or a line lying on its side.
+     * Every way of reading it is tried; the surest answer wins.
+     */
+    private fun downwards(nets: Loaded, frame: Frame, x0: Int, y0: Int, x1: Int, y1: Int, plain: Pair<String, Float>): Pair<String, Float> {
+        fun unstacked(): List<() -> Frame> = intArrayOf(x1, x1 - (x1 - x0) / 4).flatMap { right ->
+            val n = ((y1 - y0).toFloat() / (right - x0)).roundToInt().coerceIn(2, 12)
+            listOf(n, n + 1).map { count -> { OcrImage.unstack(frame, x0, y0, right, y1, count) } }
+        }
+        val turned = listOf(false, true).map { clockwise -> { OcrImage.turn(frame, x0, y0, x1, y1, clockwise) } }
+        // A long thin box is more likely a line on its side.
+        val views = if (y1 - y0 > 3 * (x1 - x0)) turned + unstacked() else unstacked() + turned
+        var best = plain
+        fun worth(r: Pair<String, Float>) = if (r.first.length >= 2) r.second else r.second * 0.6f
+        for (view in views) {
+            // Sure enough: the other ways are not worth their time.
+            if (worth(best) >= SURE) break
+            val line = view()
+            val r = recognize(nets, line, 0, 0, line.width, line.height)
+            if (worth(r) > worth(best)) best = r
+        }
+        return best
+    }
+
+    /** Characters read one by one that stand in a column are one word. */
+    private fun joinColumns(lines: List<TextBox>, width: Int, height: Int): List<TextBox> {
+        fun single(b: TextBox) = b.text.length <= 2 && b.text.all { it.code >= 0x3000 } &&
+            (b.bottom - b.top) * height < 1.8f * (b.right - b.left) * width
+        val out = ArrayList<TextBox>()
+        for (box in lines.sortedBy { it.top }) {
+            val i = out.indexOfLast { a ->
+                val w = (a.right - a.left) * width
+                val gap = (box.top - a.bottom) * height
+                single(box) && a.text.all { it.code >= 0x3000 } && abs(a.centerX - box.centerX) * width < 0.35f * w &&
+                    (box.right - box.left) * width in 0.35f * w..1.3f * w &&
+                    gap > -0.3f * w && gap < 0.6f * w
+            }
+            if (i < 0) out.add(box) else out[i] = out[i].let {
+                TextBox(it.text + box.text, min(it.left, box.left), it.top, max(it.right, box.right), box.bottom, min(it.score, box.score))
+            }
+        }
+        return out
     }
 
     private fun recognize(nets: Loaded, frame: Frame, x0: Int, y0: Int, x1: Int, y1: Int): Pair<String, Float> {
@@ -218,6 +267,12 @@ class OcrReader(
         private const val HEIGHT = 48
         private const val MIN_WIDTH = 48
         private const val MAX_WIDTH = 1600
+        /** Height over width from which a box is read as running downwards. */
+        private const val TALL = 1.5f
+        private const val UPRIGHT = 1.15f
+        /** A column this long is a sentence of the story: not worth reading every way. */
+        private const val SENTENCE = 7f
+        private const val SURE = 0.97f
         private const val RETRY_GAMMA = 0.5f
         private const val DARK = 70
         private val DETECTOR_MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)

@@ -21,6 +21,8 @@ object PlayerWords {
         "一-‐‑‒–—―−─━ｰ~〜".forEach { put(it, 'ー') }
         fold("力口工夕二卜八", "カロエタニトハ")
         fold("へべぺりッ", "ヘベペリツ")
+        // The recognizer often answers a Japanese kanji with the simplified Chinese one.
+        fold("书录錄设开记终读", "書録録設開記終読")
         put('0', 'O')
     }
 
@@ -30,15 +32,24 @@ object PlayerWords {
     val NEW_GAME = list(
         "はじめから", "最初から", "初めから", "始めから", "はじめる", "NEW GAME", "NEWGAME", "ニューゲーム", "ゲームスタート", "GAME START",
         "ゲーム開始", "ゲームを始める", "ゲームを開始", "物語を始める", "START", "スタート", "BEGIN", "PROLOGUE", "プロローグ",
-        "开始游戏", "開始遊戲", "从头开始", "從頭開始", "新的游戏", "新遊戲", "新游戏", "开始新游戏", "새 게임", "새로 시작", "처음부터", "PLAY"
+        "开始游戏", "開始遊戲", "从头开始", "從頭開始", "新的游戏", "新遊戲", "新游戏", "开始新游戏", "새 게임", "새로 시작", "처음부터", "PLAY",
+        // The bookish words of themed menus, often written downwards.
+        "開始", "開幕", "序幕", "開演", "序章", "本編", "本篇", "始める", "開始する", "開始新遊戲", "开始阅读", "開始閱讀", "시작",
+        "NEW STORY", "NUEVA PARTIDA", "NOUVELLE PARTIE", "NEUES SPIEL", "NOVO JOGO", "NOVA PARTIDA", "НОВАЯ ИГРА"
     )
     /** Buttons of launcher windows. */
     val LAUNCH = list("起動", "ゲームを起動", "ゲーム起動", "ゲーム開始", "プレイ", "PLAY", "LAUNCH", "START GAME", "启动游戏", "啟動遊戲", "게임 시작", "INICIAR", "JUGAR", "JOUER", "STARTEN", "СТАРТ", "실행",
         "ウィンドウ", "ウインドウモード", "ウィンドウモード", "WINDOW MODE", "WINDOWED")
-    val LOAD = list("ロード", "つづきから", "続きから", "つづき", "LOAD", "CONTINUE", "コンティニュー", "读取", "讀取", "继续", "불러오기", "QUICK LOAD")
-    val CONFIG = list("コンフィグ", "環境設定", "システム設定", "設定", "CONFIG", "OPTION", "OPTIONS", "SETTINGS", "SYSTEM", "设置", "설정")
-    val EXIT = list("終了", "ゲーム終了", "ゲームを終了", "EXIT", "QUIT", "END", "退出", "结束", "結束", "종료", "やめる")
-    val EXTRA = list("EXTRA", "おまけ", "ギャラリー", "GALLERY", "CG MODE", "CGモード", "回想", "MUSIC", "鑑賞", "REPLAY")
+    val LOAD = list("ロード", "つづきから", "続きから", "つづき", "LOAD", "CONTINUE", "コンティニュー", "读取", "讀取", "继续", "불러오기", "QUICK LOAD",
+        "覚書", "覚え書き", "記録", "再開", "読込", "読み込み", "しおり", "读档", "讀檔", "读取进度", "讀取進度", "继续游戏", "繼續遊戲", "이어하기",
+        "CARGAR", "CONTINUAR", "CHARGER", "LADEN", "CARREGAR", "ЗАГРУЗИТЬ")
+    val CONFIG = list("コンフィグ", "環境設定", "システム設定", "設定", "CONFIG", "OPTION", "OPTIONS", "SETTINGS", "SYSTEM", "设置", "설정",
+        "調整", "環境", "CONFIGURATION", "PREFERENCES", "选项", "選項", "系統設定", "系统设置", "AJUSTES", "OPCIONES", "EINSTELLUNGEN", "НАСТРОЙКИ")
+    val EXIT = list("終了", "ゲーム終了", "ゲームを終了", "EXIT", "QUIT", "END", "退出", "结束", "結束", "종료", "やめる",
+        "出口", "終幕", "閉幕", "終劇", "幕引き", "退場", "退出游戏", "退出遊戲", "结束游戏", "結束遊戲", "离开", "離開", "SALIR", "QUITTER", "BEENDEN",
+        "SAIR", "ВЫХОД")
+    val EXTRA = list("EXTRA", "おまけ", "ギャラリー", "GALLERY", "CG MODE", "CGモード", "回想", "MUSIC", "鑑賞", "REPLAY",
+        "記録集", "資料", "資料室", "特典", "追憶", "付録", "後書き", "画廊", "畫廊", "鉴赏", "鑒賞", "갤러리", "EXTRAS", "BONUS", "ALBUM", "SCENE")
     /** Never chosen. */
     val FORBIDDEN = EXIT + LOAD + list(
         "削除", "消去", "DELETE", "アンインストール", "UNINSTALL", "ホームページ", "公式サイト", "WEBSITE", "OFFICIAL", "SHOP", "購入", "体験版を購入",
@@ -56,7 +67,8 @@ object PlayerWords {
 
     val ASKS_RIGHT_CLICK = list("右クリックでゲーム", "右クリックで戻", "右クリックで閉じ", "RIGHT CLICK TO", "RIGHTCLICK TO")
     /** Entries only a menu inside the game has. */
-    val IN_GAME = list("SAVE", "セーブ", "QUICK SAVE", "Q.SAVE", "BACK LOG", "BACKLOG", "バックログ", "TITLE BACK", "タイトルに戻る", "タイトルへ戻る", "保存进度")
+    val IN_GAME = list("SAVE", "セーブ", "QUICK SAVE", "Q.SAVE", "BACK LOG", "BACKLOG", "バックログ", "TITLE BACK", "タイトルに戻る", "タイトルへ戻る", "保存进度",
+        "保存", "履歴", "早送", "早送り")
 
     val ASKS_NAME = list("名前", "NAME", "NOME", "姓名", "名字", "이름")
 
