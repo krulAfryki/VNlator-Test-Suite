@@ -107,7 +107,7 @@ interface SuiteHost {
     /** The copy in Download, or null. */
     fun saveToDownloads(file: File): File?
 
-    /** Results of a run: shown in this phone's library. */
+    /** Results of a run: kept on this phone and shown next to what the public list says. */
     fun recordResults(results: List<CompatResult>)
     /** This phone holds the owner's key of the compatibility list. */
     val canPublish: Boolean
@@ -145,7 +145,7 @@ interface HostGame {
     val engineId: String
     val engineName: String
     val vndb: String
-    /** Known status: works, minor, broken, untested. */
+    /** What the public list says: works, minor, broken, untested. */
     val status: String
     /** Text of a known copy protection that stops the game, or null. */
     val protection: String?

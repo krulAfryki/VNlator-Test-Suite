@@ -52,8 +52,8 @@ import java.util.Locale
  */
 class TestScreen(private val host: SuiteHost, private val activity: AppCompatActivity) : SuiteScreen {
     private class Progress(val headline: String, val message: String, val finished: List<Pair<String, Outcome>>, val stoppable: Boolean)
-    private class Result(val report: TestReport, val pictures: Map<String, List<Bitmap>>, val state: RunState?, val zip: File?,
-                         val busy: Boolean)
+    private data class Result(val report: TestReport, val pictures: Map<String, List<Bitmap>>, val state: RunState?, val zip: File?,
+                              val busy: Boolean, val list: Map<String, String>)
 
     private var setup by mutableStateOf<SetupModel?>(null)
     private var progress by mutableStateOf<Progress?>(null)
@@ -74,7 +74,8 @@ class TestScreen(private val host: SuiteHost, private val activity: AppCompatAct
                     running != null -> ProgressScreen(running.headline, running.message, running.finished,
                         if (running.stoppable) ::stopRun else null)
                     current != null -> ResultScreen(current.report, current.pictures, current.state?.stopReason.orEmpty(),
-                        current.state?.let { it.stopped && !it.finished } == true, current.busy, resultActions, host.canPublish)
+                        current.state?.let { it.stopped && !it.finished } == true, current.busy, resultActions, host.canPublish,
+                        list = current.list)
                     model != null -> SetupScreen(model, setupActions) { choice ->
                         games.firstOrNull { it.shortcutPath == choice.key }?.let { Badge(it) }
                     }
@@ -97,12 +98,7 @@ class TestScreen(private val host: SuiteHost, private val activity: AppCompatAct
             value = withContext(Dispatchers.IO) { game.status to game.protection }
         }
         val (status, protection) = info ?: return
-        val known = when (status) {
-            "works" -> TestStatus.WORKS
-            "minor" -> TestStatus.MINOR
-            "broken" -> TestStatus.BROKEN
-            else -> null
-        }
+        val known = statusOf(status).takeIf { it != TestStatus.NOT_TESTED }
         Column {
             if (known != null) Text(Texts.status(known), style = MaterialTheme.typography.bodySmall, color = colorOf(known))
             if (protection != null) Text(protection, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -258,7 +254,7 @@ class TestScreen(private val host: SuiteHost, private val activity: AppCompatAct
                 store.save(state)
                 store.prune(state.id)
             }
-            Result(report, pictures(state), state, zip, false) to error
+            Result(report, pictures(state), state, zip, false, listed(report)) to error
         }
         built.second?.let { toast(Texts.exportFailed(it)) }
         progress = null
@@ -267,13 +263,26 @@ class TestScreen(private val host: SuiteHost, private val activity: AppCompatAct
 
     private fun toast(text: String) = Toast.makeText(activity, text, Toast.LENGTH_LONG).show()
 
-    private fun publish() {
+    /** What the public list says about the games of [report]. Blocking. */
+    private fun listed(report: TestReport): Map<String, String> {
+        val titles = report.games.mapTo(HashSet()) { it.title }
+        return host.games().filter { it.name in titles }.associate { it.name to it.status }
+    }
+
+    /** One game at a time: a game that is about to be fixed must not be reported as broken along with the others. */
+    private fun publish(game: GameReport) {
         val shown = result ?: return
-        val results = RunController.results(shown.report, device = true)
-        if (results.isEmpty()) return host.info(activity, Texts.publish, Texts.publishNothing)
-        host.confirm(activity, Texts.publish, Texts.publishText, Texts.publishYes, Texts.cancel) {
-            host.publish(results) { error ->
-                if (!activity.isDestroyed) host.info(activity, Texts.publish, error?.let(Texts::publishFailed) ?: Texts.published)
+        val one = RunController.results(shown.report.copy(games = listOf(game)), device = true).singleOrNull() ?: return
+        host.confirm(activity, Texts.publish, Texts.publishText(one.title, testStatus(game), movieState(game), one.note),
+            Texts.publishYes, Texts.cancel) {
+            result = result?.copy(busy = true)
+            host.publish(listOf(one)) { error ->
+                if (activity.isDestroyed) return@publish
+                scope.launch {
+                    val list = withContext(Dispatchers.IO) { listed(shown.report) }
+                    result = result?.copy(busy = false, list = list)
+                    host.info(activity, Texts.publish, error?.let(Texts::publishFailed) ?: Texts.published)
+                }
             }
         }
     }
@@ -294,7 +303,7 @@ class TestScreen(private val host: SuiteHost, private val activity: AppCompatAct
                 val json = File(dir, "report.json")
                 val report = if (json.isFile) TestReport.fromJson(json.readText()) else null
                 report?.let {
-                    Result(it, emptyMap(), null, dir.listFiles().orEmpty().firstOrNull { f -> f.name.endsWith(".zip") }, false)
+                    Result(it, emptyMap(), null, dir.listFiles().orEmpty().firstOrNull { f -> f.name.endsWith(".zip") }, false, listed(it))
                 }
             }
             if (opened != null) {
@@ -311,7 +320,7 @@ class TestScreen(private val host: SuiteHost, private val activity: AppCompatAct
             host.share(activity, zip)
         }
 
-        override fun publish() = this@TestScreen.publish()
+        override fun publish(game: GameReport) = this@TestScreen.publish(game)
 
         override fun retryFailed() {
             val shown = result ?: return

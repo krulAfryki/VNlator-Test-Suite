@@ -54,7 +54,7 @@ class TestScreensTest {
 
     private val resultActions = object : ResultActions {
         override fun export() {}
-        override fun publish() {}
+        override fun publish(game: GameReport) {}
         override fun retryFailed() {}
         override fun resume() {}
         override fun done() {}
@@ -91,7 +91,8 @@ class TestScreensTest {
 
     @Config(qualifiers = "w400dp-h800dp-port-xhdpi")
     @Test fun resultPortrait() = shot("testlab-result-port") {
-        ResultScreen(report, emptyMap(), "stopped from the notification", true, false, resultActions, true, "Broken game")
+        ResultScreen(report, emptyMap(), "stopped from the notification", true, false, resultActions, true, "Broken game",
+            mapOf("Sabbat of the Witch" to "untested", "Broken game" to "works"))
     }
 
     @Test fun resultInPortuguese() {

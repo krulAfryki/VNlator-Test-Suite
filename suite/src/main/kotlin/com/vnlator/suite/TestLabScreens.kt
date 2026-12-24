@@ -224,7 +224,8 @@ fun ProgressScreen(headline: String, message: String, finished: List<Pair<String
 
 interface ResultActions {
     fun export()
-    fun publish()
+    /** Writes one game of the run to the public list. */
+    fun publish(game: GameReport)
     fun retryFailed()
     fun resume()
     fun done()
@@ -247,17 +248,20 @@ private fun Dot(color: Color) {
 
 /**
  * The popup of the end of a run: what works, what does not and why. [picture] loads the small pictures of a game.
- * [busy]: the pack is being written.
+ * [busy]: the pack is being written. [list]: what the public list says about each title ("works", "minor", "broken" or
+ * "untested"); [canPublish]: this phone may change it, one game at a time.
  */
 @Composable
 fun ResultScreen(report: TestReport, pictures: Map<String, List<Bitmap>>, stopReason: String, canContinue: Boolean,
-                 busy: Boolean, actions: ResultActions, canPublish: Boolean = false, initiallyOpen: String? = null) {
+                 busy: Boolean, actions: ResultActions, canPublish: Boolean = false, initiallyOpen: String? = null,
+                 list: Map<String, String> = emptyMap()) {
     var open by remember { mutableStateOf(initiallyOpen) }
     val counts = report.games.groupingBy { testStatus(it) }.eachCount()
     fun n(s: TestStatus) = counts[s] ?: 0
     Screen(Texts.results) {
         Text(Texts.count(report.games.size, n(TestStatus.WORKS), n(TestStatus.MINOR),
             n(TestStatus.BROKEN), n(TestStatus.NOT_TESTED)))
+        if (!canPublish) Text(Texts.listNeedsKey, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (stopReason.isNotEmpty()) Text(Texts.stopped(stopReason),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         Spacer(Modifier.height(8.dp))
@@ -274,22 +278,35 @@ fun ResultScreen(report: TestReport, pictures: Map<String, List<Bitmap>>, stopRe
                         color = if (movieState(game) == MovieState.BROKEN) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                     if (game.reason.isNotEmpty()) Text(game.reason, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (testStatus(game) != TestStatus.NOT_TESTED) ListLine(game, list[game.title], canPublish, busy, actions)
                     if (open == game.title) Details(game, pictures[game.title].orEmpty())
                 }
             }
         }
         Spacer(Modifier.height(8.dp))
-        Buttons(canContinue, busy, n(TestStatus.BROKEN) + n(TestStatus.MINOR) > 0, canPublish, actions)
+        Buttons(canContinue, busy, n(TestStatus.BROKEN) + n(TestStatus.MINOR) > 0, actions)
+    }
+}
+
+/** What the public list says next to the result of this run, and the button that changes the list for this game. */
+@Composable
+private fun ListLine(game: GameReport, listed: String?, canPublish: Boolean, busy: Boolean, actions: ResultActions) {
+    val mine = testStatus(game)
+    val known = listed?.let(::statusOf)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(if (known == null) "" else Texts.listSays(known), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+            fontWeight = if (known == mine) null else FontWeight.SemiBold,
+            color = if (known == null || known == mine) MaterialTheme.colorScheme.onSurfaceVariant else colorOf(known))
+        if (canPublish) TextButton({ actions.publish(game) }, enabled = !busy) { Text(Texts.publish) }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Buttons(canContinue: Boolean, busy: Boolean, anyFailed: Boolean, canPublish: Boolean, actions: ResultActions) {
+private fun Buttons(canContinue: Boolean, busy: Boolean, anyFailed: Boolean, actions: ResultActions) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (canContinue) Button(actions::resume) { Text(Texts.resume) }
         Button(actions::export, enabled = !busy) { Text(Texts.export) }
-        if (canPublish) OutlinedButton(actions::publish, enabled = !busy) { Text(Texts.publish) }
         if (anyFailed) OutlinedButton(actions::retryFailed, enabled = !busy) { Text(Texts.retryFailed) }
         OutlinedButton(actions::done) { Text(Texts.done) }
     }

@@ -21,6 +21,14 @@ enum class TestStatus { WORKS, MINOR, BROKEN, NOT_TESTED }
 /** Whether the game's movies play; NONE: it has none. */
 enum class MovieState { WORKS, BROKEN, NONE, UNKNOWN }
 
+/** The word of the public list ("works", "minor", "broken"); anything else is not tested. */
+fun statusOf(word: String): TestStatus = when (word) {
+    "works" -> TestStatus.WORKS
+    "minor" -> TestStatus.MINOR
+    "broken" -> TestStatus.BROKEN
+    else -> TestStatus.NOT_TESTED
+}
+
 private val BAD_MOVIES = setOf(MovieVerdict.BLACK, MovieVerdict.WHITE, MovieVerdict.FROZEN, MovieVerdict.CRASHED)
 
 fun movieState(game: GameReport): MovieState = when {

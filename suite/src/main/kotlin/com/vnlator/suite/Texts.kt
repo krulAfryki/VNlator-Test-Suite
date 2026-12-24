@@ -94,10 +94,14 @@ object Texts {
 
     fun setup(setup: String) = t("Setup: $setup", "Configuração: $setup")
     val export get() = t("Export logs", "Exportar logs")
-    val publish get() = t("Publish to the list", "Publicar na lista")
-    val publishText get() = t("Writes what works and what does not to the public compatibility list: game titles, results, short reasons, the app build and the phone model.",
-        "Grava na lista pública de compatibilidade o que funciona e o que não: títulos dos jogos, resultados, motivos curtos, a versão do app e o modelo do telefone.")
-    val publishNothing get() = t("No game was tested.", "Nenhum jogo foi testado.")
+    val publish get() = t("Update the list", "Atualizar a lista")
+    fun publishText(title: String, result: TestStatus, movies: MovieState, note: String) =
+        t("Write this to the public list for everybody?", "Gravar isto na lista pública para todos?") +
+            "\n\n$title: ${status(result)}, ${movies(movies)}" + if (note.isEmpty()) "" else "\n$note"
+    fun listSays(status: TestStatus) = if (status == TestStatus.NOT_TESTED) t("Public list: not on it yet", "Lista pública: ainda não está nela")
+        else t("Public list: ${status(status)}", "Lista pública: ${status(status)}")
+    val listNeedsKey get() = t("Results stay on this phone. To update the list, save its token in the app: Settings → Compatibility list (owner).",
+        "Os resultados ficam neste telefone. Para atualizar a lista, salve o token no app: Configurações → Lista de compatibilidade (dono).")
     val published get() = t("The list was updated.", "A lista foi atualizada.")
     fun publishFailed(why: String) = t("The list could not be updated: $why", "Não foi possível atualizar a lista: $why")
     val publishYes get() = t("Publish", "Publicar")
