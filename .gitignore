@@ -1,4 +1,7 @@
 .gradle/
+/models/
+/out/
+suite/jvm-libs/
 .idea/
 build/
 local.properties

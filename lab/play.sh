@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Starts a game on a private Xvfb (like tools/vnlab/run.sh: virtual desktop 1280x720) and lets the auto player play it.
+# Starts a game on a private Xvfb (like the app repo's tools/vnlab/run.sh: virtual desktop 1280x720) and lets the auto
+# player play it. It uses that lab's helpers: VNLAB names it (default: VNlator-Ludashi/tools/vnlab next to this repo).
 #   play.sh [--prefix NAME] [--locale ja|en] [--minutes N] [--engine ID] [--out DIR] [--desktop WxH] [--all]
 #           [--winedebug STR] [--env K=V] game.exe [args]
 # Needs testlab.jar (build.sh) in $TESTLAB_JAR. Run it through /opt/labns/run.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-. "$here/../lib.sh"
+vnlab="${VNLAB:-$here/../../VNlator-Ludashi/tools/vnlab}"
+[ -f "$vnlab/lib.sh" ] || { echo "no lab at $vnlab: set VNLAB" >&2; exit 2; }
+. "$vnlab/lib.sh"
 prefix=testlab; locale=ja; minutes=5; engine=""; out=""; desktop=1280x720; extra=(); winedebug="fixme-all"; player=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -30,7 +33,7 @@ exe="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; shift
 out="${out:-$VNLAB_TMP/results/testlab-$prefix-$(date +%H%M%S)}"
 rm -rf "$out"; mkdir -p "$out/run"; out="$(cd "$out" && pwd)"
 pfx="$VNLAB_TMP/prefixes/$prefix"
-[ -f "$pfx/.vnlab-prefix" ] || "$here/../prefix.sh" "$prefix" --desktop "$desktop" || exit 1
+[ -f "$pfx/.vnlab-prefix" ] || "$vnlab/prefix.sh" "$prefix" --desktop "$desktop" || exit 1
 wine="$(vnlab_wine_dir "${VN_WINE:-}")"
 case "$locale" in ja) LOC=ja_JP.UTF-8 ;; en) LOC=en_US.UTF-8 ;; *) LOC="$locale" ;; esac
 export LC_ALL="$LOC" LANG="$LOC"

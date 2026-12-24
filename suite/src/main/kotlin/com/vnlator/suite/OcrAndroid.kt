@@ -1,35 +1,24 @@
 package com.vnlator.suite
 
-import android.content.Context
 import android.util.Log
-import java.io.IOException
-
-private const val ASSETS = "testlab/ocr"
+import java.io.File
 
 /**
- * The text reader with the models bundled in the APK (.github/scripts/fetch-testlab-ocr.sh), or null when this build
- * has no models or ONNX Runtime does not load. Cheap: the models load on the first read.
+ * The text reader with the models of the unpacked package (<suiteDir>/models), or null when they are missing or ONNX
+ * Runtime does not load. Cheap: the models load on the first read.
  */
-fun OcrReader.Companion.create(context: Context): TextReader? {
-    val assets = context.applicationContext.assets
-    val present = try {
-        val names = assets.list(ASSETS).orEmpty()
-        DETECTOR in names && RECOGNIZER in names
-    } catch (e: IOException) {
-        false
-    }
-    if (!present) {
-        Log.w("OcrReader", "this build has no text recognition models")
+fun OcrReader.Companion.create(suiteDir: File): TextReader? {
+    val models = File(suiteDir, "models")
+    if (!File(models, DETECTOR).isFile || !File(models, RECOGNIZER).isFile) {
+        Log.w("OcrReader", "no text recognition models in $models")
         return null
     }
     try {
+        // Loads the native libraries through the class loader of this package, which the app gave their folder.
         ai.onnxruntime.OrtEnvironment.getEnvironment()
     } catch (e: Throwable) {
         Log.w("OcrReader", "ONNX Runtime does not load", e)
         return null
     }
-    return OcrReader(
-        models = { name -> assets.open("$ASSETS/$name").use { it.readBytes() } },
-        log = { Log.w("OcrReader", it) },
-    )
+    return OcrReader(models = { name -> File(models, name).takeIf { it.isFile }?.readBytes() }, log = { Log.w("OcrReader", it) })
 }

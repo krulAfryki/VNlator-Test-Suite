@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# The JVM build of ONNX Runtime (same version as onnxruntime-android in app/build.gradle) for OcrReaderTest and the
+# The JVM build of ONNX Runtime (same version as onnxruntime-android in suite/build.gradle) for OcrReaderTest and the
 # lab. Deliberately not a Maven dependency: when it cannot be had, only that one test is skipped.
-# Usage: fetch-testlab-ocr-jvm.sh [out.jar]   (default: app/testlab-jvm/onnxruntime.jar, read by app/build.gradle)
+# Usage: fetch-ocr-jvm.sh [out.jar]   (default: suite/jvm-libs/onnxruntime.jar, read by suite/build.gradle)
 set -euo pipefail
 
-out="${1:-$(dirname "$0")/../../app/testlab-jvm/onnxruntime.jar}"
+out="${1:-$(dirname "$0")/../suite/jvm-libs/onnxruntime.jar}"
 sum=c46608681692b3693914defb42fa3119ad7cb6146870581ece247e0ed5793fe8
 path=com/microsoft/onnxruntime/onnxruntime/1.20.0/onnxruntime-1.20.0.jar
 mkdir -p "$(dirname "$out")"
@@ -16,8 +16,8 @@ for base in https://repo1.maven.org/maven2 https://maven-central.storage-downloa
         mv "$out.part" "$out"
         exit 0
     fi
-    echo "fetch-testlab-ocr-jvm: no good file from $base" >&2
+    echo "fetch-ocr-jvm: no good file from $base" >&2
 done
 rm -f "$out.part"
-echo "fetch-testlab-ocr-jvm: could not download onnxruntime-1.20.0.jar" >&2
+echo "fetch-ocr-jvm: could not download onnxruntime-1.20.0.jar" >&2
 exit 1

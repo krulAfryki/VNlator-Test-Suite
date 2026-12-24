@@ -1,99 +1,56 @@
 package com.vnlator.suite
 
-import android.app.Activity
-import android.content.Context
-import android.content.Intent
 import android.os.Build
 import android.util.Log
-import androidx.preference.PreferenceManager
-import com.winlator.cmod.XServerDisplayActivity
-import com.winlator.cmod.container.ContainerManager
-import com.winlator.cmod.container.Shortcut
-import com.winlator.cmod.core.GPUInformation
-import com.winlator.cmod.core.GameSaveManager
-import com.winlator.cmod.core.VnEngine
-import com.winlator.cmod.core.VnLogSession
-import com.winlator.cmod.core.VnMediaDebug
-import com.winlator.cmod.core.VnUpdates
-import com.winlator.cmod.ui.library.GameStatsLoader
-import com.winlator.cmod.widget.LogView
+import com.winlator.cmod.suite.CompatResult
+import com.winlator.cmod.suite.HostGame
+import com.winlator.cmod.suite.HostSaves
+import com.winlator.cmod.suite.SuiteHost
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-/** Starts, continues and ends a test run: everything that touches the games' settings and saves. */
+/** Starts, continues and ends a test run: everything that touches the games' settings and saves, through the app. */
 object RunController {
-    /** Settings, "Compatibility test mode". */
-    const val PREF = "test_lab"
-    /** Intent extra of a game started by a run: the run's id. */
-    const val EXTRA_RUN = "testlab_run"
     private const val TAG = "TestLab"
 
-    private const val WINLATOR_LOGS = "enable_winlator_logs"
-    private val PREFERENCES = listOf(VnMediaDebug.FULL_PREF_KEY, WINLATOR_LOGS)
-
-    /** Shortcut settings a run may change; all of them come back afterwards. */
-    val EXTRAS = listOf("emulator", "fexcorePreset", "box64Preset", "box64Version", "dxwrapperConfig", "screenSize",
-        "fitGameWindow", "startTried", "ddrawAsked", "screenAsked", "enableRelativeMouse", "disableMouse", "simTouchScreen",
-        "useDisplayX", "lastRunAt")
-    /** Input settings that would swallow the player's clicks. */
-    private val PLAYABLE = listOf("enableRelativeMouse", "disableMouse", "simTouchScreen")
-
-    @JvmStatic
-    fun isEnabled(context: Context) = PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PREF, false)
-
-    @JvmStatic
-    fun store(context: Context) = RunStore(File(context.filesDir, "testlab"))
+    fun store(host: SuiteHost) = RunStore(host.dataDir)
 
     /**
      * True while the app has to go back to the test screen: a run goes on, settings or saves wait to be restored,
      * or the results were not shown yet.
      */
-    @JvmStatic
-    fun needsScreen(context: Context): Boolean = File(context.filesDir, "testlab/run.json").isFile &&
-        store(context).load()?.let(::needsScreen) == true
+    fun needsScreen(host: SuiteHost): Boolean = File(host.dataDir, "run.json").isFile &&
+        store(host).load()?.let(::needsScreen) == true
 
     fun needsScreen(state: RunState): Boolean =
         state.active || !state.shown || state.preferences != null || state.games.any { it.original != null }
 
-    fun shortcuts(context: Context): List<Shortcut> =
-        ContainerManager(context).loadShortcuts().sortedBy { it.name.lowercase(Locale.ROOT) }
+    fun game(host: SuiteHost, game: RunGame): HostGame? = host.game(game.shortcutPath, game.containerId)
 
-    fun shortcut(context: Context, game: RunGame): Shortcut? {
-        val file = File(game.shortcutPath)
-        val container = ContainerManager(context).getContainerById(game.containerId)
-        return if (file.isFile && container != null) Shortcut(container, file) else null
-    }
-
-    fun create(context: Context, shortcuts: List<Shortcut>, options: RunOptions, now: Long = System.currentTimeMillis()): RunState {
-        val store = store(context)
-        store.load()?.let { old -> old.stopped = true; cleanup(context, old) }
+    fun create(host: SuiteHost, games: List<HostGame>, options: RunOptions, now: Long = System.currentTimeMillis()): RunState {
+        val store = store(host)
+        store.load()?.let { old -> old.stopped = true; cleanup(host, old) }
         store.delete()
         val id = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date(now))
-        val state = TestRun.create(id, now, options, shortcuts.map { RunGame(it.file.path, it.container.id, it.name) })
-        applyPreferences(context, state)
+        val state = TestRun.create(id, now, options, games.map { RunGame(it.shortcutPath, it.containerId, it.name) })
+        applyPreferences(host, state)
         store.save(state)
         store.prune(id)
         return state
     }
 
-    /** The full debug log and the Winlator log are on while the run goes; the user's settings are remembered. */
-    fun applyPreferences(context: Context, state: RunState) {
-        val preferences = PreferenceManager.getDefaultSharedPreferences(context)
-        if (state.preferences == null)
-            state.preferences = PREFERENCES.associateWith { if (preferences.contains(it)) preferences.getBoolean(it, false) else null }
-        val editor = preferences.edit()
-        for (key in PREFERENCES) editor.putBoolean(key, true)
-        editor.commit()
+    /** The log switches a run needs are on while it goes; the user's settings are remembered. */
+    fun applyPreferences(host: SuiteHost, state: RunState) {
+        val switches = host.debugSwitches()
+        if (state.preferences == null) state.preferences = switches
+        host.setDebugSwitches(switches.keys.associateWith { true })
     }
 
-    private fun restorePreferences(context: Context, state: RunState) {
-        val saved = state.preferences ?: return
-        val editor = PreferenceManager.getDefaultSharedPreferences(context).edit()
-        for ((key, value) in saved) if (value == null) editor.remove(key) else editor.putBoolean(key, value)
-        editor.commit()
+    private fun restorePreferences(host: SuiteHost, state: RunState) {
+        host.setDebugSwitches(state.preferences ?: return)
         state.preferences = null
     }
 
@@ -101,115 +58,94 @@ object RunController {
      * Gives finished games (all games when the run does not go on) their own settings and saves back.
      * The game must not be running any more. Safe to call again.
      */
-    fun cleanup(context: Context, state: RunState) {
+    fun cleanup(host: SuiteHost, state: RunState) {
         for (game in state.games) {
             val over = game.state == GameState.DONE || !state.active
             if (!over) continue
             if (game.state == GameState.RETRY) { game.state = GameState.PENDING; game.setup = "" }
             val original = game.original ?: continue
-            val shortcut = shortcut(context, game)
-            if (shortcut != null) {
-                for ((key, value) in original) shortcut.putExtra(key, value)
-                shortcut.saveData()
-                restoreSaves(shortcut, game)
-                noteNewSaves(context, state, shortcut, game)
+            val found = game(host, game)
+            if (found != null) {
+                found.restoreSettings(original)
+                restoreSaves(found, game)
+                noteNewSaves(host, state, found, game)
             }
             game.original = null
         }
-        if (!state.active) restorePreferences(context, state)
+        if (!state.active) restorePreferences(host, state)
     }
 
     /** The settings of a game before its first start, its saves, and input settings the player can work with. */
-    fun prepare(context: Context, state: RunState, game: RunGame): Shortcut? {
-        val shortcut = shortcut(context, game) ?: return null
+    fun prepare(host: SuiteHost, state: RunState, game: RunGame): HostGame? {
+        val found = game(host, game) ?: return null
         if (game.original == null) {
-            game.original = EXTRAS.associateWith { shortcut.getExtra(it, null) }
-            backupSaves(shortcut, game)
-            val list = savesList(context, state, game)
+            game.original = found.settings()
+            backupSaves(found, game)
+            val list = savesList(host, state, game)
             list.parentFile?.mkdirs()
-            list.writeText(GameSaveManager.saveFiles(shortcut).joinToString("\n"))
-            if (shortcut.useDisplayX) note(game, "Tested with the normal renderer instead of DisplayX, whose picture the test cannot read.")
+            list.writeText(found.saveFiles().joinToString("\n"))
         }
-        if (shortcut.useDisplayX) shortcut.useDisplayX = false
-        for (key in PLAYABLE) shortcut.putExtra(key, "0")
-        shortcut.saveData()
-        return shortcut
+        val changed = found.makePlayable()
+        if (changed.isNotEmpty() && changed !in game.saveNote) note(game, changed)
+        return found
     }
 
     /** The save files a game had before its first start. */
-    private fun savesList(context: Context, state: RunState, game: RunGame) = File(store(context).runDir(state.id),
+    private fun savesList(host: SuiteHost, state: RunState, game: RunGame) = File(store(host).runDir(state.id),
         "saves-before/${game.containerId}-${Integer.toHexString(game.shortcutPath.hashCode())}.txt")
 
     private fun note(game: RunGame, text: String) { game.saveNote = listOf(game.saveNote, text).filter { it.isNotEmpty() }.joinToString(" ") }
 
     /** Says which save files are new since [prepare]; they stay where they are. */
-    private fun noteNewSaves(context: Context, state: RunState, shortcut: Shortcut, game: RunGame) {
-        val list = savesList(context, state, game)
+    private fun noteNewSaves(host: SuiteHost, state: RunState, found: HostGame, game: RunGame) {
+        val list = savesList(host, state, game)
         if (!list.isFile) return
-        val new = GameSaveManager.saveFiles(shortcut) - list.readText().split('\n').toSet()
+        val new = found.saveFiles() - list.readText().split('\n').toSet()
         if (new.isNotEmpty()) note(game, "The test left new save files (nothing was deleted): " + new.take(8).joinToString(", ") +
             if (new.size > 8) " and ${new.size - 8} more." else ".")
         list.delete()
     }
 
-    private fun backupSaves(shortcut: Shortcut, game: RunGame) {
-        val result = GameSaveManager.backupBeforeTest(shortcut)
-        GameSaveManager.keptTestCopies(shortcut).firstOrNull()?.let {
-            note(game, "A copy of the saves from an earlier test that was never put back is kept: $it.")
-        }
-        when {
-            result.ok -> { game.saveState = SaveState.BACKED_UP; game.saveBackup = result.path }
-            result.error == "No per-game save location detected" || result.error == "No save files to back up" ||
-                result.error == "Wine profile not found" -> game.saveState = SaveState.NOTHING_TO_SAVE
-            else -> {
+    private fun backupSaves(found: HostGame, game: RunGame) {
+        val result = found.backupSaves()
+        if (result.keptCopy.isNotEmpty())
+            note(game, "A copy of the saves from an earlier test that was never put back is kept: ${result.keptCopy}.")
+        when (result.state) {
+            HostSaves.BACKED_UP -> { game.saveState = SaveState.BACKED_UP; game.saveBackup = result.path }
+            HostSaves.NOTHING_TO_SAVE -> game.saveState = SaveState.NOTHING_TO_SAVE
+            HostSaves.FAILED -> {
                 game.saveState = SaveState.BACKUP_FAILED
                 note(game, "The saves could not be backed up (${result.error}); they were not restored after the test.")
             }
         }
     }
 
-    private fun restoreSaves(shortcut: Shortcut, game: RunGame) {
+    private fun restoreSaves(found: HostGame, game: RunGame) {
         if (game.saveState != SaveState.BACKED_UP) return
-        val archive = File(game.saveBackup)
-        val result = GameSaveManager.restoreAfterTest(shortcut, archive)
-        if (result.ok) {
+        val error = found.restoreSaves(game.saveBackup)
+        if (error == null) {
             game.saveState = SaveState.RESTORED
-            archive.delete()
+            File(game.saveBackup).delete()
         } else {
             game.saveState = SaveState.RESTORE_FAILED
-            note(game, "The saves could not be restored (${result.error}). The copy from before the test is $archive.")
+            note(game, "The saves could not be restored ($error). The copy from before the test is ${game.saveBackup}.")
             Log.e(TAG, game.saveNote)
         }
     }
 
-    fun launch(activity: Activity, state: RunState, shortcut: Shortcut) {
-        activity.startActivity(Intent(activity, XServerDisplayActivity::class.java).apply {
-            putExtra("container_id", shortcut.container.id)
-            putExtra("shortcut_path", shortcut.file.path)
-            putExtra("shortcut_name", shortcut.name)
-            putExtra("disableXinput", shortcut.getExtra("disableXinput", "0"))
-            putExtra("native_rendering", shortcut.rendererNative)
-            putExtra(EXTRA_RUN, state.id)
-        })
-    }
-
     /** A report for a game that was not played: what is known about it, with [outcome] and [reason]. */
-    fun emptyReport(context: Context, game: RunGame, outcome: Outcome, reason: String): GameReport {
-        val shortcut = shortcut(context, game)
-        val exe = shortcut?.let { GameStatsLoader.resolveExeFile(it) }
-        return GameReport(game.name, exe = exe?.name.orEmpty(), engine = exe?.let(::engine).orEmpty(),
-            container = shortcut?.container?.name.orEmpty(), outcome = outcome, reason = reason, moviesInFiles = movies(context, exe))
+    fun emptyReport(host: SuiteHost, game: RunGame, outcome: Outcome, reason: String): GameReport {
+        val found = game(host, game)
+        // Reading a game's folder for movies is slow the first time: only for games the run got to.
+        val movies = if (found != null && game.attempts > 0) MoviesInFiles.of(found.movies().state) else MoviesInFiles.UNKNOWN
+        return GameReport(game.name, vndb = found?.vndb.orEmpty(), exe = found?.exe?.name.orEmpty(), engine = found?.engineName.orEmpty(),
+            container = found?.containerName.orEmpty(), outcome = outcome, reason = reason, moviesInFiles = movies)
     }
-
-    fun engine(exe: File): String = VnEngine.gameDirOf(exe)?.let { VnEngine.forFolder(it) }?.name.orEmpty()
-
-    private fun movies(context: Context, exe: File?): MoviesInFiles =
-        exe?.let { VnEngine.gameDirOf(it) }?.let { MovieScan.cached(it, store(context).root)?.state } ?: MoviesInFiles.UNKNOWN
 
     /** The result of a game whose app process died while it ran. */
-    fun crashed(context: Context, game: RunGame): AttemptResult {
-        val stalled = store(context).takeStalled()
-        val report = emptyReport(context, game, Outcome.CRASHED,
+    fun crashed(host: SuiteHost, game: RunGame): AttemptResult {
+        val stalled = store(host).takeStalled()
+        val report = emptyReport(host, game, Outcome.CRASHED,
             if (stalled) "the app stopped answering" else "the app itself stopped while the game ran")
         return AttemptResult(Outcome.CRASHED, report.reason, game.setup, report.copy(setup = game.setup).toJson())
     }
@@ -219,57 +155,54 @@ object RunController {
     private fun iso(time: Long) = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT)
         .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(time))
 
-    fun report(context: Context, state: RunState): TestReport {
+    fun report(host: SuiteHost, state: RunState): TestReport {
         val games = state.games.map { game ->
             val best = game.best
-            val report = best?.report?.let(GameReport::fromJson) ?: emptyReport(context, game, game.outcome,
+            val report = best?.report?.let(GameReport::fromJson) ?: emptyReport(host, game, game.outcome,
                 best?.reason ?: if (state.stopped) "the test was stopped before this game was tested" else "")
             val notes = ArrayList(report.problems)
             if (game.history.size > 1) notes.addAll(game.history)
             if (game.saveNote.isNotEmpty()) notes.add(game.saveNote)
             report.copy(starts = game.history.size, problems = notes)
         }
-        val app = VnLogSession.buildText(try {
-            @Suppress("DEPRECATION")
-            context.packageManager.getApplicationInfo(context.packageName, android.content.pm.PackageManager.GET_META_DATA)
-                .metaData?.getString("com.winlator.cmod.ACTIONS_BUILD")
-        } catch (e: android.content.pm.PackageManager.NameNotFoundException) { null })
-        val build = Regex("""build=#?(\S+)""").find(app)?.groupValues?.get(1).orEmpty()
-        val commit = Regex("""commit=(\S+)""").find(app)?.groupValues?.get(1).orEmpty()
-        val patches = try { VnUpdates.source(context).label() } catch (e: Exception) { "" }
-        val gpu = try { GPUInformation.getRenderer(null, context).orEmpty() } catch (e: Throwable) { "" }
+        val app = host.app
         val device = DeviceInfo("${Build.MANUFACTURER} ${Build.MODEL}",
-            if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE, gpu, Build.VERSION.RELEASE.orEmpty())
+            if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE, app.gpu, Build.VERSION.RELEASE.orEmpty())
         val ended = if (state.endedAt > 0) state.endedAt else System.currentTimeMillis()
-        return TestReport(device, AppBuild(build, commit, patches), iso(state.startedAt), iso(ended), games)
+        return TestReport(device, AppBuild(app.build, app.commit, app.patches), iso(state.startedAt), iso(ended), games)
     }
 
+    /**
+     * What a run says about each game it tested, for the library and the compatibility list. [device] adds the phone
+     * model to the note (for the public list, where results of many phones meet).
+     */
+    fun results(report: TestReport, device: Boolean = false): List<CompatResult> =
+        report.games.filter { testStatus(it) != TestStatus.NOT_TESTED }.map {
+            val note = listOf(it.reason, report.device.model.takeIf { device }.orEmpty())
+                .filter { s -> s.isNotEmpty() }.joinToString(" - ")
+            CompatResult(it.title, it.vndb, testStatus(it).name.lowercase(Locale.ROOT), movieState(it).name.lowercase(Locale.ROOT),
+                cleanText(VnLogText.redact(note), 300), report.app.build, report.started)
+        }
+
     /** The logs, pictures and settings of every game, for the zip. */
-    fun files(context: Context, state: RunState): List<GameFiles> {
-        val runDir = store(context).runDir(state.id)
-        val logsRoot = LogView.getLogsRoot(context)
+    fun files(host: SuiteHost, state: RunState): List<GameFiles> {
+        val runDir = store(host).runDir(state.id)
         return state.games.mapIndexed { i, game ->
-            val logs = File(logsRoot, LogView.folderFor(game.name)).listFiles { f ->
-                f.isFile && f.lastModified() >= state.startedAt - 1000
-            }.orEmpty().sortedBy { it.name }
+            val logs = host.logs(game.name, state.startedAt - 1000).filter { it.isFile }.sortedBy { it.name }
             val shots = File(runDir, "shots/$i").listFiles().orEmpty().sortedBy { it.name }
-            val texts = LinkedHashMap<String, String>()
-            shortcut(context, game)?.let { shortcut ->
-                if (shortcut.file.isFile) texts["settings/shortcut.desktop"] = shortcut.file.readText()
-                val config = File(shortcut.container.rootDir, ".container")
-                if (config.isFile) texts["settings/container.json"] = config.readText()
-            }
+            val texts = game(host, game)?.settingsFiles().orEmpty().entries
+                .associate { "settings/" + it.key.substringAfterLast('/') to it.value }
             GameFiles(game.name, logs, shots, texts)
         }
     }
 
     /** Writes report.json and the zip of a run into its folder; returns the zip. */
-    fun pack(context: Context, state: RunState, report: TestReport = report(context, state)): File {
-        val dir = store(context).runDir(state.id)
+    fun pack(host: SuiteHost, state: RunState, report: TestReport = report(host, state)): File {
+        val dir = store(host).runDir(state.id)
         dir.mkdirs()
         File(dir, "report.json").writeText(report.toJson())
         val zip = File(dir, ReportZip.fileName(report))
-        ReportZip.write(zip, report, files(context, state))
+        ReportZip.write(zip, report, files(host, state))
         return zip
     }
 }

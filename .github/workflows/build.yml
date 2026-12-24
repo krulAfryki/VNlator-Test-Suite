@@ -1,0 +1,58 @@
+# Builds the suite and publishes it as the rolling release the app downloads.
+name: Build suite
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: suite-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: SuiteApi.kt is the app's
+        run: |
+          curl -fsSL --retry 4 --retry-delay 5 -o "$RUNNER_TEMP/SuiteApi.kt" \
+            https://raw.githubusercontent.com/krulAfryki/VNlator-Ludashi/ccr-abf9c2bb-2ys1tw/app/src/main/java/com/winlator/cmod/suite/SuiteApi.kt
+          diff -u "$RUNNER_TEMP/SuiteApi.kt" api/src/main/kotlin/com/winlator/cmod/suite/SuiteApi.kt
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Fetch the text reader models and ONNX Runtime for the tests
+        run: |
+          lab/fetch-ocr.sh models
+          lab/fetch-ocr-jvm.sh
+
+      - name: Test and build
+        run: bash gradlew :suite:testDebugUnitTest :suite:assembleRelease
+
+      - name: Package
+        run: |
+          ./check-package.sh
+          RUN="$GITHUB_RUN_NUMBER" COMMIT="$GITHUB_SHA" ./package.sh
+
+      - name: Publish
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view suite-latest >/dev/null 2>&1 ||
+            gh release create suite-latest --target "$GITHUB_SHA" --title "Test suite (latest)" \
+              --notes "The package the app downloads. Replaced by every build of main."
+          # The manifest last: the app takes the zip it describes.
+          gh release upload suite-latest out/vn-test-suite.zip --clobber
+          gh release upload suite-latest out/vn-test-suite-manifest.json --clobber

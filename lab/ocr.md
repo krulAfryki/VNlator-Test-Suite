@@ -1,13 +1,11 @@
-# Text reader (OCR) of the compatibility test mode
+# Text reader (OCR) of the suite
 
 ## Result
-- `testlab/OcrReader` (PP-OCR on ONNX Runtime 1.20.0, plain Kotlin, no OpenCV). App: `OcrReader.create(context): TextReader?`;
+- `OcrReader` (PP-OCR on ONNX Runtime 1.20.0, plain Kotlin, no OpenCV). On the phone: `OcrReader.create(suiteDir): TextReader?`;
   lab/tests: `OcrReader(File(dir))` with `det.onnx` and `rec.onnx`. Lazy load, 2 threads, no spinning, `close()` frees it,
   missing models or library: empty list and one log line. `OcrReader.normalize(text)` on both sides of a word match.
-- Models: PP-OCRv5 mobile detector + PP-OCRv6 small recognizer (Apache 2.0), bundled in the APK.
-- **APK grows by about 29.8 MB** (computed with deflate from the files, no full APK was built): recognizer 18.5, detector 4.5,
-  `libonnxruntime.so` 6.3, JNI 0.3, Java 0.1. Under the 40 MB limit, so it is bundled. On the phone the native library is also
-  unpacked (`useLegacyPackaging`): about 18.5 MB more installed space than the APK grows.
+- Models: PP-OCRv5 mobile detector + PP-OCRv6 small recognizer (Apache 2.0), shipped in the suite package.
+  Sizes (deflated): recognizer 18.5 MB, detector 4.5, `libonnxruntime.so` 6.3, JNI 0.3, Java 0.1.
 
 ## Test set and numbers (61 pictures, all-ages only)
 Harmonica no Yoru, TRIanThology, YU-RIS SDK sample, Ren'Py "The Question" (English and Japanese), installer dialogs, our test
@@ -59,10 +57,7 @@ were taken at different machine loads. int8/fp16 were not tried: the size is und
 1.24/1.25 about 10, 1.32 14; 1.17 is smaller by 0.7 MB but cannot open these model files (IR 10). ncnn and a reduced own build
 of ONNX Runtime were not tried. ML Kit is excluded (proprietary).
 
-## Build and CI
-- `.github/scripts/fetch-testlab-ocr.sh app/src/main/assets`: models, SHA-256 pinned, single source (ModelScope). A failed
-  download fails the APK job; CI caches the files.
-- `.github/scripts/fetch-testlab-ocr-jvm.sh`: ONNX Runtime for the host test, SHA-256 pinned, with mirrors. Not a Maven
-  dependency: without the jar only `OcrReaderTest.readsMenuWords` is skipped. (Maven Central rate-limits our proxy with 404.)
-- Checked here: `OcrReaderTest` 3/3 with the jar, 1 skipped and build successful without it, app Kotlin compiles. Not run: the
-  GitHub workflow, a full APK build, a phone.
+## Build
+- `lab/fetch-ocr.sh models`: models, SHA-256 pinned, single source (ModelScope). A failed download fails the build.
+- `lab/fetch-ocr-jvm.sh`: ONNX Runtime for the host test, SHA-256 pinned, with mirrors. Not a Maven dependency: without the
+  jar only `OcrReaderTest.readsMenuWords` is skipped.

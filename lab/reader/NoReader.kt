@@ -1,4 +1,4 @@
-import com.winlator.cmod.testlab.TextReader
+import com.vnlator.suite.TextReader
 
 /** A build of the harness without text reading. */
 object LabReader {

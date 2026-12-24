@@ -1,0 +1,88 @@
+// The suite is built as an APK that is never installed: package.sh takes its dex files and native libraries.
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+
+android {
+    namespace 'com.vnlator.suite'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.vnlator.suite'
+        minSdk 28
+        targetSdk 28
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    buildTypes {
+        // No R8: the app finds the suite's classes by name, and the suite the app's.
+        release { minifyEnabled false }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+        freeCompilerArgs += ['-opt-in=androidx.compose.material3.ExperimentalMaterial3Api']
+    }
+    buildFeatures { compose = true }
+    lint { checkReleaseBuilds false }
+    packaging { jniLibs { useLegacyPackaging = true } }
+    testOptions {
+        unitTests.includeAndroidResources = true
+        unitTests.all { it.maxHeapSize = '1536m' }
+    }
+}
+
+// What the app brings at run time. compileOnly, so that none of it gets into the package (which is the release build);
+// the debug build has it too, because the unit tests run on it and need the libraries' resources.
+def fromApp = [
+    'org.jetbrains.kotlin:kotlin-stdlib:2.0.21',
+    'androidx.appcompat:appcompat:1.7.0',
+    'androidx.activity:activity-compose:1.10.1',
+    'androidx.compose.ui:ui',
+    'androidx.compose.material3:material3',
+]
+
+dependencies {
+    def bom = 'androidx.compose:compose-bom:2025.08.00'
+    compileOnly platform(bom)
+    debugImplementation platform(bom)
+    compileOnly project(':api')
+    debugImplementation project(':api')
+    fromApp.each {
+        compileOnly it
+        debugImplementation it
+    }
+
+    // The one library of the suite's own. 1.20.0 on purpose: newer builds are much larger.
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.20.0@aar'
+
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
+    testImplementation 'org.conscrypt:conscrypt-openjdk-uber:2.5.2'
+    // The JVM build of ONNX Runtime for OcrReaderTest, when lab/fetch-ocr-jvm.sh has put it there. A file, not
+    // a Maven dependency: without it that test is skipped and everything else still runs.
+    testRuntimeOnly fileTree(dir: 'jvm-libs', include: '*.jar')
+}
+
+// Unit tests run on the host: host, not Android, native code.
+configurations.configureEach {
+    if (name.endsWith('UnitTestRuntimeClasspath')) {
+        exclude group: 'org.conscrypt', module: 'conscrypt-android'
+        exclude group: 'com.microsoft.onnxruntime', module: 'onnxruntime-android'
+    }
+}
+
+tasks.withType(Test).configureEach {
+    // A test that never returns (an endless animation, a thread that does not stop) fails instead of blocking the build.
+    timeout = java.time.Duration.ofMinutes(5)
+    systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+    // Japanese file names, as on Android (a POSIX-locale host would turn them into "?").
+    environment 'LC_ALL', 'C.UTF-8'
+    testLogging {
+        events 'failed'
+        exceptionFormat 'full'
+    }
+}

@@ -1,6 +1,5 @@
 package com.vnlator.suite
 
-import com.winlator.cmod.core.VnLogText
 import java.io.File
 import java.io.FilterOutputStream
 import java.io.IOException

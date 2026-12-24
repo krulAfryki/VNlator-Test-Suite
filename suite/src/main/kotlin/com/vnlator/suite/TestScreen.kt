@@ -1,6 +1,7 @@
 package com.vnlator.suite
 
 import android.Manifest
+import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
@@ -11,31 +12,30 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
-import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
 import android.os.StatFs
 import android.provider.Settings
 import android.util.Log
+import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
-import com.winlator.cmod.MainActivity
-import com.winlator.cmod.R
-import com.winlator.cmod.container.Shortcut
-import com.winlator.cmod.core.VnEngine
-import com.winlator.cmod.ui.library.GameStatsLoader
-import com.winlator.cmod.ui.theme.WinZTheme
-import com.winlator.cmod.xenvironment.ImageFs
+import com.winlator.cmod.suite.HostGame
+import com.winlator.cmod.suite.SuiteHost
+import com.winlator.cmod.suite.SuiteScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -47,10 +47,10 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * The screens of the compatibility test mode, and what happens between two games of a run: the app restarts after
- * every game, [MainActivity] comes here, and this gives the last game its settings back and starts the next one.
+ * The screens of the compatibility test, and what happens between two games of a run: the app restarts after every
+ * game, opens this screen again, and it gives the last game its settings back and starts the next one.
  */
-class TestLabActivity : AppCompatActivity() {
+class TestScreen(private val host: SuiteHost, private val activity: AppCompatActivity) : SuiteScreen {
     private class Progress(val headline: String, val message: String, val finished: List<Pair<String, Outcome>>, val stoppable: Boolean)
     private class Result(val report: TestReport, val pictures: Map<String, List<Bitmap>>, val state: RunState?, val zip: File?,
                          val busy: Boolean)
@@ -58,17 +58,15 @@ class TestLabActivity : AppCompatActivity() {
     private var setup by mutableStateOf<SetupModel?>(null)
     private var progress by mutableStateOf<Progress?>(null)
     private var result by mutableStateOf<Result?>(null)
-    private var shortcuts = emptyList<Shortcut>()
+    private var games = emptyList<HostGame>()
     private var runner: Job? = null
-    private var waiting: Pair<List<Shortcut>, RunOptions>? = null
-    private val store by lazy { RunController.store(this) }
+    private var waiting: Pair<List<HostGame>, RunOptions>? = null
+    private val store = RunController.store(host)
+    private val scope get() = activity.lifecycleScope
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        com.winlator.cmod.ui.UiStrings.install(this)
+    override val view: View = ComposeView(activity).apply {
         setContent {
-            WinZTheme {
+            SuiteTheme {
                 val current = result
                 val running = progress
                 val model = setup
@@ -76,43 +74,60 @@ class TestLabActivity : AppCompatActivity() {
                     running != null -> ProgressScreen(running.headline, running.message, running.finished,
                         if (running.stoppable) ::stopRun else null)
                     current != null -> ResultScreen(current.report, current.pictures, current.state?.stopReason.orEmpty(),
-                        current.state?.let { it.stopped && !it.finished } == true, current.busy, resultActions)
-                    model != null -> SetupScreen(model, setupActions) { game ->
-                        shortcuts.firstOrNull { it.file.path == game.key }?.let { Badge(it) }
+                        current.state?.let { it.stopped && !it.finished } == true, current.busy, resultActions, host.canPublish)
+                    model != null -> SetupScreen(model, setupActions) { choice ->
+                        games.firstOrNull { it.shortcutPath == choice.key }?.let { Badge(it) }
                     }
                 }
             }
         }
+    }
+
+    init {
+        activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val state = store.load()
         if (state != null && RunController.needsScreen(state)) continueRun() else showSetup()
     }
 
+    /** What is known about a game: tested before, or a copy protection that stops it. */
     @Composable
-    private fun Badge(shortcut: Shortcut) {
-        // Reading the shortcut's game folder is file work.
-        val info by produceState<Pair<GameRef, File?>?>(null, shortcut.file.path) {
-            value = withContext(Dispatchers.IO) { CompatDb.ref(shortcut) to CompatDb.gameDir(shortcut) }
+    private fun Badge(game: HostGame) {
+        // The protection is read from the game's folder.
+        val info by produceState<Pair<String, String?>?>(null, game.shortcutPath) {
+            value = withContext(Dispatchers.IO) { game.status to game.protection }
         }
-        info?.let { CompatLine(it.first, it.second) }
+        val (status, protection) = info ?: return
+        val known = when (status) {
+            "works" -> TestStatus.WORKS
+            "minor" -> TestStatus.MINOR
+            "broken" -> TestStatus.BROKEN
+            else -> null
+        }
+        Column {
+            if (known != null) Text(Texts.status(known), style = MaterialTheme.typography.bodySmall, color = colorOf(known))
+            if (protection != null) Text(protection, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
     }
 
     override fun onResume() {
-        super.onResume()
         setup?.let { setup = SetupModel(it.games, it.options, warnings(), overlayAllowed(), it.pastRuns) }
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        when {
-            progress != null -> stopRun()
-            result != null -> showSetup()
-            else -> close()
-        }
+    override fun onBack(): Boolean = when {
+        progress != null -> { stopRun(); true }
+        result != null -> { showSetup(); true }
+        else -> false
     }
 
-    private fun close() {
-        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
-        finish()
+    override fun onPermissionResult() {
+        val (games, options) = waiting ?: return
+        waiting = null
+        // A refused notification permission only hides the Stop button there; without the files nothing starts.
+        if (storageAllowed()) start(games, options)
+    }
+
+    override fun onDestroy() {
+        runner?.cancel()
     }
 
     // ---- between games ----
@@ -120,9 +135,9 @@ class TestLabActivity : AppCompatActivity() {
     private fun continueRun() {
         setup = null
         result = null
-        progress = Progress("", getString(R.string.testlab_preparing), emptyList(), false)
+        progress = Progress("", Texts.preparing, emptyList(), false)
         runner?.cancel()
-        runner = lifecycleScope.launch {
+        runner = scope.launch {
             val state = withContext(Dispatchers.IO) { settle() } ?: return@launch showSetup()
             val index = TestRun.next(state)
             if (index == null) showResults(state) else startGame(state, index)
@@ -137,62 +152,62 @@ class TestLabActivity : AppCompatActivity() {
             TestRun.stop(state, "stopped from the notification")
             store.clearStop()
         }
-        TestRun.recover(state, System.currentTimeMillis()) { RunController.crashed(this, it) }
-        RunController.cleanup(this, state)
+        TestRun.recover(state, System.currentTimeMillis()) { RunController.crashed(host, it) }
+        RunController.cleanup(host, state)
         if (state.active) TestRun.noteResume(state)
-        if (!state.active) RunController.cleanup(this, state)
+        if (!state.active) RunController.cleanup(host, state)
         store.save(state)
         return state
     }
 
     private suspend fun startGame(state: RunState, index: Int) {
         val game = state.games[index]
-        val headline = getString(R.string.testlab_next_game, index + 1, state.games.size, game.name)
+        val headline = Texts.nextGame(index + 1, state.games.size, game.name)
         val done = state.games.filter { it.state == GameState.DONE }.map { it.name to it.outcome }
         fun show(message: String) {
             store.beat()
             progress = Progress(headline, message, done, true)
         }
-        RunController.applyPreferences(this, state)
+        RunController.applyPreferences(host, state)
         store.save(state)
-        TestWatchService.start(this)
+        host.startWatchdog()
         cool(::show)
         // Somebody pressed the power button: a game started now would run behind the lock screen.
-        while (screenOff(this) && !store.stopRequested()) {
-            show(getString(R.string.testlab_screen_off))
+        while (screenOff(activity) && !store.stopRequested()) {
+            show(Texts.screenOff)
             delay(5000)
         }
         for (seconds in COUNTDOWN downTo 1) {
-            show(getString(R.string.testlab_starting_in, seconds))
+            show(Texts.startingIn(seconds))
             delay(1000)
             if (store.stopRequested()) return stopRun()
         }
-        show(getString(R.string.testlab_preparing))
-        val shortcut = withContext(Dispatchers.IO) {
-            val shortcut = try {
+        show(Texts.preparing)
+        val prepared = withContext(Dispatchers.IO) {
+            val prepared = try {
                 store.beat()
-                RunController.prepare(this@TestLabActivity, state, game)
+                RunController.prepare(host, state, game)
             } catch (e: RuntimeException) {
                 Log.e(TAG, "cannot prepare ${game.name}", e)
                 null
             }
-            val exe = shortcut?.let { GameStatsLoader.resolveExeFile(it) }
-            if (shortcut == null || exe == null || !exe.isFile) {
-                val reason = if (shortcut == null) "the shortcut or its container is gone" else "the program file is missing"
-                val report = RunController.emptyReport(this@TestLabActivity, game, Outcome.NO_START, reason)
+            val exe = prepared?.exe
+            if (prepared == null || exe == null || !exe.isFile) {
+                val reason = if (prepared == null) "the shortcut or its container is gone" else "the program file is missing"
+                val report = RunController.emptyReport(host, game, Outcome.NO_START, reason)
                 TestRun.skip(state, index, AttemptResult(Outcome.NO_START, reason, "", report.toJson()), System.currentTimeMillis())
-                RunController.cleanup(this@TestLabActivity, state)
+                RunController.cleanup(host, state)
                 store.save(state)
                 null
             } else {
                 TestRun.startAttempt(state, index, System.currentTimeMillis())
                 store.save(state)
-                shortcut
+                prepared
             }
         }
-        if (shortcut == null) return continueRun()
-        RunController.launch(this, state, shortcut)
-        finish()
+        if (prepared == null) return continueRun()
+        host.launch(activity, prepared, state.id)
+        activity.finish()
     }
 
     /** Waits while the battery is too warm. */
@@ -201,7 +216,7 @@ class TestLabActivity : AppCompatActivity() {
         if (temperature <= HOT) return
         var waited = 0
         while (temperature > COOL && waited < MAX_COOLING_S && !store.stopRequested()) {
-            show(getString(R.string.testlab_cooling, String.format(Locale.getDefault(), "%.1f", temperature)))
+            show(Texts.cooling(String.format(Locale.getDefault(), "%.1f", temperature)))
             delay(10_000)
             waited += 10
             temperature = battery()?.first ?: return
@@ -210,7 +225,7 @@ class TestLabActivity : AppCompatActivity() {
 
     /** Temperature in °C and charge in percent with "is charging". */
     private fun battery(): Triple<Double, Int, Boolean>? {
-        val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null
+        val intent = activity.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) * 100 / intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
         return Triple(intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0, level,
             intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
@@ -225,29 +240,42 @@ class TestLabActivity : AppCompatActivity() {
     // ---- results ----
 
     private suspend fun showResults(state: RunState) {
-        TestWatchService.stop(this)
-        progress = Progress("", getString(R.string.testlab_packing), emptyList(), false)
+        host.stopWatchdog()
+        progress = Progress("", Texts.packing, emptyList(), false)
         val built = withContext(Dispatchers.IO) {
-            val report = RunController.report(this@TestLabActivity, state)
+            val report = RunController.report(host, state)
             var zip: File? = null
             var error: String? = null
             try {
-                zip = RunController.pack(this@TestLabActivity, state, report)
+                zip = RunController.pack(host, state, report)
             } catch (e: java.io.IOException) {
                 Log.e(TAG, "pack", e)
                 error = e.message
             }
             if (!state.shown) {
-                CompatDb.of(this@TestLabActivity).recordRun(report)
+                host.recordResults(RunController.results(report))
                 state.shown = true
                 store.save(state)
                 store.prune(state.id)
             }
             Result(report, pictures(state), state, zip, false) to error
         }
-        built.second?.let { Toast.makeText(this, getString(R.string.testlab_export_failed, it), Toast.LENGTH_LONG).show() }
+        built.second?.let { toast(Texts.exportFailed(it)) }
         progress = null
         result = built.first
+    }
+
+    private fun toast(text: String) = Toast.makeText(activity, text, Toast.LENGTH_LONG).show()
+
+    private fun publish() {
+        val shown = result ?: return
+        val results = RunController.results(shown.report, device = true)
+        if (results.isEmpty()) return host.info(activity, Texts.publish, Texts.publishNothing)
+        host.confirm(activity, Texts.publish, Texts.publishText, Texts.publishYes, Texts.cancel) {
+            host.publish(results) { error ->
+                if (!activity.isDestroyed) host.info(activity, Texts.publish, error?.let(Texts::publishFailed) ?: Texts.published)
+            }
+        }
     }
 
     /** A few pictures per game: title, story and the movies, else the last ones. */
@@ -260,7 +288,7 @@ class TestLabActivity : AppCompatActivity() {
     }.toMap()
 
     private fun openPastRun(id: String) {
-        lifecycleScope.launch {
+        scope.launch {
             val opened = withContext(Dispatchers.IO) {
                 val dir = store.runDir(id)
                 val json = File(dir, "report.json")
@@ -279,21 +307,18 @@ class TestLabActivity : AppCompatActivity() {
     private val resultActions = object : ResultActions {
         override fun export() {
             val zip = result?.zip ?: return
-            val saved = ReportShare.saveToDownloads(this@TestLabActivity, zip)
-            if (saved != null) Toast.makeText(this@TestLabActivity, getString(R.string.testlab_saved_download, saved.name), Toast.LENGTH_LONG).show()
-            ReportShare.share(this@TestLabActivity, zip)
+            host.saveToDownloads(zip)?.let { toast(Texts.savedDownload(it.name)) }
+            host.share(activity, zip)
         }
 
-        override fun upload() {
-            result?.let { ReportUpload.show(this@TestLabActivity, it.report) }
-        }
+        override fun publish() = this@TestScreen.publish()
 
         override fun retryFailed() {
             val shown = result ?: return
             val failed = shown.report.games.filter { testStatus(it) == TestStatus.BROKEN || testStatus(it) == TestStatus.MINOR }
                 .mapTo(HashSet()) { it.title }
-            lifecycleScope.launch {
-                val again = withContext(Dispatchers.IO) { RunController.shortcuts(this@TestLabActivity).filter { it.name in failed } }
+            scope.launch {
+                val again = withContext(Dispatchers.IO) { allGames().filter { it.name in failed } }
                 if (again.isNotEmpty()) askThenStart(again, shown.state?.options ?: options())
             }
         }
@@ -303,13 +328,15 @@ class TestLabActivity : AppCompatActivity() {
             TestRun.resume(state)
             state.shown = false
             store.clearStop()
-            RunController.applyPreferences(this@TestLabActivity, state)
+            RunController.applyPreferences(host, state)
             store.save(state)
             continueRun()
         }
 
-        override fun done() = close()
+        override fun done() = activity.finish()
     }
+
+    private fun allGames() = host.games().sortedBy { it.name.lowercase(Locale.ROOT) }
 
     // ---- setup ----
 
@@ -317,72 +344,60 @@ class TestLabActivity : AppCompatActivity() {
         progress = null
         result = null
         setup = SetupModel(setup?.games, options(), warnings(), overlayAllowed(), emptyList())
-        lifecycleScope.launch {
-            val (games, past) = withContext(Dispatchers.IO) {
-                shortcuts = RunController.shortcuts(this@TestLabActivity)
+        scope.launch {
+            val (choices, past) = withContext(Dispatchers.IO) {
+                games = allGames()
                 val format = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
                 val parse = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT)
-                shortcuts.map { shortcut ->
-                    val engine = GameStatsLoader.resolveExeFile(shortcut)?.let(RunController::engine).orEmpty()
-                    GameChoice(shortcut.file.path, shortcut.name, engine, shortcut.coverArt ?: shortcut.icon, true)
-                } to store.runs().filter { File(it, "report.json").isFile }.map {
+                games.map { GameChoice(it.shortcutPath, it.name, it.engineName, it.cover(), true) } to store.runs().filter { File(it, "report.json").isFile }.map {
                     PastRun(it.name, try { format.format(parse.parse(it.name)!!) } catch (e: java.text.ParseException) { it.name })
                 }
             }
             val model = setup ?: return@launch
-            setup = SetupModel(games, model.options, model.warnings, model.overlayAllowed, past)
+            setup = SetupModel(choices, model.options, model.warnings, model.overlayAllowed, past)
         }
     }
 
     private fun options(): RunOptions {
-        val p = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val p = preferences()
         return RunOptions(p.getInt("minutes", 10), p.getInt("tries", TestRun.MAX_TRIES),
             if (p.getBoolean("goOn", false)) AfterMovie.GO_ON else AfterMovie.NEXT_GAME, p.getBoolean("dim", false))
     }
 
-    private fun storageAllowed() = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
-        else ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    private fun preferences() = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /**
-     * Android must not have anything to ask once the run goes. Without access to the files nothing starts; a refused
-     * notification permission only hides the Stop button there.
-     */
-    private fun askThenStart(games: List<Shortcut>, options: RunOptions) {
+    private fun storageAllowed() = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
+        else ContextCompat.checkSelfPermission(activity, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
+    /** Android must not have anything to ask once the run goes; the app hands the answer to [onPermissionResult]. */
+    private fun askThenStart(games: List<HostGame>, options: RunOptions) {
         if (!storageAllowed()) {
-            Toast.makeText(this, R.string.testlab_warn_files, Toast.LENGTH_LONG).show()
+            toast(Texts.warnFiles)
             if (Build.VERSION.SDK_INT >= 30) {
-                startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
-            } else ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQUEST_STORAGE)
+                activity.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:${activity.packageName}")))
+            } else ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQUEST_STORAGE)
             return
         }
-        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this,
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(activity,
                 Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             waiting = games to options
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+            ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
             return
         }
         start(games, options)
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != REQUEST_NOTIFICATIONS) return
-        val (games, options) = waiting ?: return
-        waiting = null
-        start(games, options)
-    }
-
-    private fun overlayAllowed() = Settings.canDrawOverlays(this)
+    private fun overlayAllowed() = Settings.canDrawOverlays(activity)
 
     private fun warnings(): List<String> {
         val out = ArrayList<String>()
         battery()?.let { (temperature, level, charging) ->
-            if (!charging && level < 25) out.add(getString(R.string.testlab_warn_battery, level))
-            if (temperature > HOT) out.add(getString(R.string.testlab_warn_heat, String.format(Locale.getDefault(), "%.1f", temperature)))
+            if (!charging && level < 25) out.add(Texts.warnBattery(level))
+            if (temperature > HOT) out.add(Texts.warnHeat(String.format(Locale.getDefault(), "%.1f", temperature)))
         }
-        if (StatFs(filesDir.path).availableBytes < 1L shl 30) out.add(getString(R.string.testlab_warn_storage))
-        if (!ImageFs.find(this).isValid) out.add(getString(R.string.testlab_warn_system))
-        if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) out.add(getString(R.string.testlab_warn_files))
+        if (StatFs(host.dataDir.apply { mkdirs() }.path).availableBytes < 1L shl 30) out.add(Texts.warnStorage)
+        if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) out.add(Texts.warnFiles)
         return out
     }
 
@@ -401,17 +416,16 @@ class TestLabActivity : AppCompatActivity() {
         override fun selectAll(on: Boolean) = check { on }
 
         override fun selectUntested() {
-            lifecycleScope.launch {
+            scope.launch {
                 val untested = withContext(Dispatchers.IO) {
-                    val db = CompatDb.of(this@TestLabActivity)
-                    shortcuts.filter { db.statusFor(CompatDb.ref(it)).status == TestStatus.NOT_TESTED }.mapTo(HashSet()) { it.file.path }
+                    games.filter { it.status == "untested" }.mapTo(HashSet()) { it.shortcutPath }
                 }
                 check { it.key in untested }
             }
         }
 
         override fun options(options: RunOptions) {
-            getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("minutes", options.minutes).putInt("tries", options.tries)
+            preferences().edit().putInt("minutes", options.minutes).putInt("tries", options.tries)
                 .putBoolean("goOn", options.afterMovie == AfterMovie.GO_ON).putBoolean("dim", options.dimScreen).apply()
             change(setup?.games, options)
         }
@@ -419,23 +433,23 @@ class TestLabActivity : AppCompatActivity() {
         override fun start() {
             val model = setup ?: return
             val checked = model.games.orEmpty().filter { it.checked }.mapTo(HashSet()) { it.key }
-            askThenStart(shortcuts.filter { it.file.path in checked }, model.options)
+            askThenStart(games.filter { it.shortcutPath in checked }, model.options)
         }
 
         override fun allowOverlay() {
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            activity.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${activity.packageName}")))
         }
 
         override fun openRun(id: String) = openPastRun(id)
     }
 
-    private fun start(games: List<Shortcut>, options: RunOptions) {
+    private fun start(games: List<HostGame>, options: RunOptions) {
         if (games.isEmpty()) return
         setup = null
         result = null
-        progress = Progress("", getString(R.string.testlab_preparing), emptyList(), false)
-        lifecycleScope.launch {
-            withContext(Dispatchers.IO) { RunController.create(this@TestLabActivity, games, options) }
+        progress = Progress("", Texts.preparing, emptyList(), false)
+        scope.launch {
+            withContext(Dispatchers.IO) { RunController.create(host, games, options) }
             continueRun()
         }
     }
@@ -445,22 +459,16 @@ class TestLabActivity : AppCompatActivity() {
         private const val REQUEST_STORAGE = 1
         private const val REQUEST_NOTIFICATIONS = 2
 
-        /** Dark or locked: a game on screen cannot be seen. */
-        fun screenOff(context: Context): Boolean =
-            context.getSystemService(PowerManager::class.java)?.isInteractive == false ||
-                context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
         private const val PREFS = "testlab_options"
         /** Time to stop the run between two games. */
         private const val COUNTDOWN = 8
         private const val HOT = 43.0
         private const val COOL = 39.0
         private const val MAX_COOLING_S = 15 * 60
-
-        @JvmStatic
-        fun open(context: Context) = context.startActivity(Intent(context, TestLabActivity::class.java))
-
-        /** From [MainActivity] after a restart during a run. */
-        @JvmStatic
-        fun resume(context: Context) = open(context)
     }
 }
+
+/** Dark or locked: a game on screen cannot be seen. */
+fun screenOff(context: Context): Boolean =
+    context.getSystemService(PowerManager::class.java)?.isInteractive == false ||
+        context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true

@@ -1,6 +1,5 @@
 package com.vnlator.suite
 
-import com.winlator.cmod.core.VnLogText
 import java.util.Locale
 
 /** One line of a game's timeline, [seconds] after its first start. */

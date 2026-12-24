@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
-# Puts the text recognition models of the compatibility test mode into <assets dir>/testlab/ocr/ as det.onnx and
-# rec.onnx (testlab/OcrReader). They are PaddleOCR's PP-OCRv5 mobile detector and PP-OCRv6 small recognizer (Chinese,
+# Puts the text recognition models of the suite into a directory as det.onnx and rec.onnx (OcrReader). They are PaddleOCR's PP-OCRv5 mobile detector and PP-OCRv6 small recognizer (Chinese,
 # English, Japanese, Latin languages) in the ONNX form published by RapidAI; licence Apache 2.0, shipped next to them. The character list is
-# inside the recognizer. Files are SHA-256 pinned; any failure fails the script (no APK without them).
+# inside the recognizer. Files are SHA-256 pinned; any failure fails the script (no package without them).
 # Safe to run again: files that are already right are kept, so a cached directory needs no download.
-# Usage: fetch-testlab-ocr.sh <assets dir>
+# Usage: fetch-ocr.sh <dir>   (package.sh and the tests read models/)
 set -euo pipefail
 
-die() { echo "fetch-testlab-ocr: $*" >&2; exit 1; }
+die() { echo "fetch-ocr: $*" >&2; exit 1; }
 
-[ $# = 1 ] || die "usage: fetch-testlab-ocr.sh <assets dir>"
-mkdir -p "$1/testlab/ocr"
-dir="$(cd "$1/testlab/ocr" && pwd)"
+[ $# = 1 ] || die "usage: fetch-ocr.sh <dir>"
+mkdir -p "$1"
+dir="$(cd "$1" && pwd)"
 
 # fetch <file> <sha256> <url>...: keeps a good file, else the first URL that gives the pinned one.
 fetch() {
@@ -24,7 +23,7 @@ fetch() {
             mv "$out.part" "$out"
             return 0
         fi
-        echo "fetch-testlab-ocr: no good file from $url" >&2
+        echo "fetch-ocr: no good file from $url" >&2
     done
     rm -f "$out.part"
     die "could not download $(basename "$out")"

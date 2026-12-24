@@ -1,0 +1,18 @@
+// The same versions as the app: the suite runs on the app's Kotlin, AndroidX and Compose.
+plugins {
+    id 'com.android.application' version '8.8.0' apply false
+    id 'com.android.library' version '8.8.0' apply false
+    id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.0.21' apply false
+}
+
+// Libraries the app resolves to newer versions than the suite's direct ones would ask for.
+subprojects {
+    configurations.configureEach {
+        resolutionStrategy {
+            force 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1', 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1',
+                'org.jetbrains.kotlin:kotlin-stdlib:2.0.21', 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.0.21',
+                'org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.0.21'
+        }
+    }
+}

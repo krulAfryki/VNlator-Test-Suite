@@ -7,8 +7,6 @@ import androidx.activity.compose.setContent
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
-import com.winlator.cmod.R
-import com.winlator.cmod.ui.theme.WinZTheme
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -17,7 +15,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
 import java.io.File
+import java.time.Duration
+import java.util.concurrent.TimeUnit
 
 /** Pictures of the screens of the test mode: `VN_SHOTS=<dir>`. */
 @RunWith(RobolectricTestRunner::class)
@@ -26,10 +27,14 @@ import java.io.File
 class TestScreensTest {
     private fun shot(name: String, content: @Composable () -> Unit) {
         val activity = Robolectric.buildActivity(AppCompatActivity::class.java).apply {
-            get().setTheme(R.style.AppTheme_Dark)
+            get().setTheme(androidx.appcompat.R.style.Theme_AppCompat_NoActionBar)
         }.setup().get()
-        activity.setContent { LocalContext.current; WinZTheme { content() } }
-        shadowOf(Looper.getMainLooper()).idle()
+        // The spinner of the progress screen asks for frames without end. With a frame delay every frame moves the clock,
+        // so idling for a bounded time returns.
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        activity.setContent { LocalContext.current; SuiteTheme { content() } }
+        shadowOf(Looper.getMainLooper()).idleFor(500, TimeUnit.MILLISECONDS)
         val view = activity.window.decorView
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         view.draw(Canvas(bitmap))
@@ -49,7 +54,7 @@ class TestScreensTest {
 
     private val resultActions = object : ResultActions {
         override fun export() {}
-        override fun upload() {}
+        override fun publish() {}
         override fun retryFailed() {}
         override fun resume() {}
         override fun done() {}
@@ -86,6 +91,15 @@ class TestScreensTest {
 
     @Config(qualifiers = "w400dp-h800dp-port-xhdpi")
     @Test fun resultPortrait() = shot("testlab-result-port") {
-        ResultScreen(report, emptyMap(), "stopped from the notification", true, false, resultActions, "Broken game")
+        ResultScreen(report, emptyMap(), "stopped from the notification", true, false, resultActions, true, "Broken game")
+    }
+
+    @Test fun resultInPortuguese() {
+        Texts.language = "pt"
+        try {
+            shot("testlab-result-pt") { ResultScreen(report, emptyMap(), "", false, false, resultActions, true) }
+        } finally {
+            Texts.language = "en"
+        }
     }
 }

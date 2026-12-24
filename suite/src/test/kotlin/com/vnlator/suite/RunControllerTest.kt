@@ -1,142 +1,114 @@
 package com.vnlator.suite
 
-import androidx.preference.PreferenceManager
-import com.winlator.cmod.container.ContainerManager
-import com.winlator.cmod.container.Shortcut
-import com.winlator.cmod.core.GPUInformation
-import com.winlator.cmod.core.GameSaveManager
-import com.winlator.cmod.core.VnMediaDebug
 import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.Implementation
-import org.robolectric.annotation.Implements
 import java.io.File
 import java.util.zip.ZipFile
 
-/** A run against a container on disk, across "restarts" of the app: every step reads the state from the file again. */
+/** A run against the app's side of the contract, across "restarts": every step reads the state from the file again. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], application = android.app.Application::class, shadows = [RunControllerTest.Gpu::class])
+@Config(sdk = [28], application = android.app.Application::class)
 class RunControllerTest {
-    /** The container class asks the native library for the GPU. */
-    @Implements(value = GPUInformation::class, isInAndroidSdk = false)
-    class Gpu {
-        companion object {
-            @Implementation @JvmStatic fun getRenderer(driver: String?, context: android.content.Context?) = "Test GPU"
-            @Implementation @JvmStatic fun __staticInitializer__() {}
-        }
-    }
+    @get:Rule val folder = TemporaryFolder()
+    private lateinit var host: FakeHost
 
-    private val context get() = RuntimeEnvironment.getApplication()
+    @Before fun host() { host = FakeHost(RuntimeEnvironment.getApplication(), folder.root) }
 
-    private fun shortcut(name: String): Shortcut {
-        val home = File(context.filesDir, "imagefs/home/xuser-1").apply { mkdirs() }
-        File(home, ".container").writeText("{\"name\":\"VN\"}")
-        val container = ContainerManager(context).getContainerById(1)!!
-        val file = File(container.desktopDir.apply { mkdirs() }, "$name.desktop")
-        file.writeText("[Desktop Entry]\nName=$name\nExec=wine C:\\\\$name\\\\game.exe\nType=Application\n\n[Extra Data]\nemulator=Box64\n")
-        return Shortcut(container, file)
-    }
+    private fun game(name: String) = FakeGame(name, folder.root).also { host.list.add(it) }
 
-    private fun reloaded() = RunController.store(context).load()!!
+    private fun reloaded() = RunController.store(host).load()!!
 
     @Test fun settingsComeBackAfterACrashOfTheApp() {
-        val preferences = PreferenceManager.getDefaultSharedPreferences(context)
-        preferences.edit().putBoolean(VnMediaDebug.FULL_PREF_KEY, false).commit()
-        val game = shortcut("Alpha")
-        assertFalse(RunController.needsScreen(context))
-        val state = RunController.create(context, listOf(game), RunOptions())
-        assertTrue(RunController.needsScreen(context))
-        assertTrue(preferences.getBoolean(VnMediaDebug.FULL_PREF_KEY, false))
-        assertTrue(preferences.getBoolean("enable_winlator_logs", false))
+        host.preferences["full_debug"] = false
+        val game = game("Alpha")
+        assertFalse(RunController.needsScreen(host))
+        val state = RunController.create(host, listOf(game), RunOptions())
+        assertTrue(RunController.needsScreen(host))
+        assertEquals(true, host.preferences["full_debug"])
+        assertEquals(true, host.preferences["winlator_logs"])
 
-        val prepared = RunController.prepare(context, state, state.games[0])!!
-        assertEquals("0", prepared.getExtra("enableRelativeMouse"))
+        RunController.prepare(host, state, state.games[0])
+        assertEquals("0", game.extras["enableRelativeMouse"])
         TestRun.startAttempt(state, 0, 1000)
         // A retry changes the emulator; then the app dies.
-        prepared.putExtra("emulator", "FEXCore")
-        prepared.saveData()
-        RunController.store(context).save(state)
+        game.extras["emulator"] = "FEXCore"
+        RunController.store(host).save(state)
 
         val after = reloaded()
-        TestRun.recover(after, 2000) { RunController.crashed(context, it) }
-        RunController.cleanup(context, after)
-        RunController.store(context).save(after)
+        TestRun.recover(after, 2000) { RunController.crashed(host, it) }
+        RunController.cleanup(host, after)
+        RunController.store(host).save(after)
 
         assertEquals(Outcome.CRASHED, after.games[0].outcome)
         assertNull(TestRun.next(after))
-        val own = Shortcut(game.container, game.file)
-        assertEquals("Box64", own.getExtra("emulator"))
-        assertEquals("", own.getExtra("enableRelativeMouse"))
-        assertFalse(preferences.getBoolean(VnMediaDebug.FULL_PREF_KEY, true))
-        assertFalse(preferences.contains("enable_winlator_logs"))
+        assertEquals("Box64", game.extras["emulator"])
+        assertNull(game.extras["enableRelativeMouse"])
+        assertEquals(false, host.preferences["full_debug"])
+        assertFalse(host.preferences.containsKey("winlator_logs"))
         // Only the result is still to be shown.
-        assertTrue(RunController.needsScreen(context))
+        assertTrue(RunController.needsScreen(host))
         after.shown = true
-        RunController.store(context).save(after)
-        assertFalse(RunController.needsScreen(context))
+        RunController.store(host).save(after)
+        assertFalse(RunController.needsScreen(host))
     }
 
-    @Test fun displayXIsOffDuringTheTestOnly() {
-        val game = shortcut("Delta")
-        game.useDisplayX = true
-        game.saveData()
-        val state = RunController.create(context, listOf(game), RunOptions())
-        assertFalse(RunController.prepare(context, state, state.games[0])!!.useDisplayX)
+    @Test fun whatTheAppChangedForThePlayerIsSaidOnceAndUndone() {
+        val game = game("Delta")
+        game.extras["useDisplayX"] = "1"
+        val state = RunController.create(host, listOf(game), RunOptions())
+        RunController.prepare(host, state, state.games[0])
+        assertEquals("0", game.extras["useDisplayX"])
         // A second start changes nothing more.
-        RunController.prepare(context, state, state.games[0])
-        assertEquals(1, Regex("DisplayX").findAll(state.games[0].saveNote).count())
+        RunController.prepare(host, state, state.games[0])
+        assertEquals(1, Regex("normal renderer").findAll(state.games[0].saveNote).count())
         state.stopped = true
-        RunController.cleanup(context, state)
-        assertTrue(Shortcut(game.container, game.file).useDisplayX)
+        RunController.cleanup(host, state)
+        assertEquals("1", game.extras["useDisplayX"])
     }
 
-    private fun save(game: Shortcut, name: String, text: String) =
-        File(game.container.rootDir, ".wine/drive_c/users/xuser/Documents/${game.name}/$name")
-            .apply { parentFile!!.mkdirs(); writeText(text) }
-
-    @Test fun aCopyThatWasNeverPutBackIsKeptAndNewSavesAreNamed() {
-        val game = shortcut("Gamma")
-        val own = save(game, "slot.sav", "the player's")
-        val first = RunController.create(context, listOf(game), RunOptions(), 1000)
-        RunController.prepare(context, first, first.games[0])
+    @Test fun aCopyThatWasNeverPutBackIsNamedAndSoAreNewSaves() {
+        val game = game("Gamma")
+        val own = File(game.saves, "slot.sav").apply { writeText("the player's") }
+        val first = RunController.create(host, listOf(game), RunOptions(), 1000)
+        RunController.prepare(host, first, first.games[0])
         assertEquals(SaveState.BACKED_UP, first.games[0].saveState)
         // The copy stays behind (as after a failed restore); the game's state is forgotten.
         val copy = File(first.games[0].saveBackup)
-        val bytes = copy.readBytes()
         first.games[0].original = null
         own.writeText("changed by a test")
 
-        val second = RunController.create(context, listOf(game), RunOptions(), 2000)
-        RunController.prepare(context, second, second.games[0])
-        val kept = GameSaveManager.keptTestCopies(game)
-        assertEquals(1, kept.size)
-        assertArrayEquals(bytes, kept[0].readBytes())
-        assertTrue(GameSaveManager.isSafetyCopy(kept[0]))
-        assertTrue(kept[0].name in second.games[0].saveNote)
+        val second = RunController.create(host, listOf(game), RunOptions(), 2000)
+        RunController.prepare(host, second, second.games[0])
+        assertTrue(second.games[0].saveNote, copy.name in second.games[0].saveNote)
 
-        save(game, "system.dat", "read flags")
+        File(game.saves, "system.dat").writeText("read flags")
+        own.writeText("changed again")
         TestRun.stop(second, "stopped")
-        RunController.cleanup(context, second)
+        RunController.cleanup(host, second)
         assertEquals("changed by a test", own.readText())
-        assertTrue("Documents/Gamma/system.dat" in second.games[0].saveNote)
-        assertTrue(save(game, "slot.sav", "x").parentFile!!.resolve("system.dat").isFile)
+        assertEquals(SaveState.RESTORED, second.games[0].saveState)
+        assertTrue(second.games[0].saveNote, "system.dat" in second.games[0].saveNote)
+        assertTrue(File(game.saves, "system.dat").isFile)
     }
 
     @Test fun aStoppedRunPacksEveryGameEvenWhenItsShortcutIsGone() {
-        val games = listOf(shortcut("Alpha"), shortcut("Beta"))
-        val state = RunController.create(context, games, RunOptions())
+        val games = listOf(game("Alpha"), game("Beta"))
+        val state = RunController.create(host, games, RunOptions())
         TestRun.startAttempt(state, 0, 1000)
-        File(RunController.store(context).runDir(state.id), "shots/0/1-00_end.jpg").apply { parentFile!!.mkdirs(); writeText("jpg") }
+        File(RunController.store(host).runDir(state.id), "shots/0/1-00_end.jpg").apply { parentFile!!.mkdirs(); writeText("jpg") }
         TestRun.interrupt(state, 0, "stopped by the user")
-        games.forEach { assertTrue(it.file.delete()) }
-        RunController.cleanup(context, state)
-        val report = RunController.report(context, state)
+        games.forEach { it.gone = true }
+        RunController.cleanup(host, state)
+        val report = RunController.report(host, state)
         assertEquals(listOf("Alpha", "Beta"), report.games.map { it.title })
-        ZipFile(RunController.pack(context, state, report)).use { zip ->
+        ZipFile(RunController.pack(host, state, report)).use { zip ->
             val names = zip.entries().asSequence().map { it.name }.toList()
             assertTrue("report.json" in names && "report.txt" in names)
             assertTrue(names.toString(), names.any { it.endsWith("screenshots/1-00_end.jpg") })
@@ -144,14 +116,44 @@ class RunControllerTest {
     }
 
     @Test fun stoppingGivesEverySettingBackAndKeepsAReport() {
-        val games = listOf(shortcut("Alpha"), shortcut("Beta"))
-        val state = RunController.create(context, games, RunOptions())
-        RunController.prepare(context, state, state.games[0])!!.apply { putExtra("screenSize", "1600x900"); saveData() }
+        val games = listOf(game("Alpha"), game("Beta"))
+        val state = RunController.create(host, games, RunOptions())
+        RunController.prepare(host, state, state.games[0])
+        games[0].extras["emulator"] = "FEXCore"
         TestRun.stop(state, "stopped")
-        RunController.cleanup(context, state)
-        assertEquals("", Shortcut(games[0].container, games[0].file).getExtra("screenSize"))
-        val report = RunController.report(context, state)
+        RunController.cleanup(host, state)
+        assertEquals("Box64", games[0].extras["emulator"])
+        val report = RunController.report(host, state)
         assertEquals(listOf("Alpha", "Beta"), report.games.map { it.title })
-        assertTrue(RunController.pack(context, state, report).length() > 0)
+        ZipFile(RunController.pack(host, state, report)).use { zip ->
+            assertTrue(zip.entries().asSequence().any { it.name.endsWith("settings/shortcut.desktop") })
+        }
+    }
+
+    @Test fun resultsForTheListNameOnlyTestedGames() {
+        val report = TestReport(DeviceInfo("Phone X"), AppBuild("90"), "2026-12-24T13:00:00Z", "2026-12-24T14:00:00Z", listOf(
+            GameReport("A", outcome = Outcome.PLAYS, moviesInFiles = MoviesInFiles.NONE_FOUND),
+            GameReport("B", outcome = Outcome.CRASHED, reason = "crash, mail maria@example.com"),
+            GameReport("C")))
+        val local = RunController.results(report)
+        assertEquals(listOf("A", "B"), local.map { it.title })
+        assertEquals(listOf("works", "none", "90"), listOf(local[0].status, local[0].movies, local[0].build))
+        assertEquals("crash, mail <email>", local[1].note)
+        assertEquals("crash, mail <email> - Phone X", RunController.results(report, device = true)[1].note)
+    }
+
+    @Test fun theWatchdogSeesTheRunAndCanStopADeadApp() {
+        val suite = Suite().apply { attach(host) }
+        assertNull(suite.watch())
+        val state = RunController.create(host, listOf(game("Alpha")), RunOptions())
+        RunController.store(host).beat(5000)
+        assertEquals(1, suite.watch()!!.total)
+        assertTrue(suite.watch()!!.active)
+        suite.markStalled()
+        suite.requestStop(appAlive = false)
+        assertFalse(suite.watch()!!.active)
+        assertTrue(RunController.store(host).takeStalled())
+        assertTrue(suite.needsScreen())
+        assertEquals(state.id, reloaded().id)
     }
 }

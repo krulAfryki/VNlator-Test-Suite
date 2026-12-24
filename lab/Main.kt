@@ -1,13 +1,13 @@
 /*
  * Lab harness of the auto player: plays the game that runs on $DISPLAY (a virtual desktop on Xvfb, started by
- * play.sh) with the app's AutoPlayer and MovieJudge, and writes a timeline and screenshots.
+ * play.sh) with the suite's AutoPlayer and MovieJudge, and writes a timeline and screenshots.
  *
  *   java -cp testlab.jar:stdlib MainKt --out DIR [--minutes 5] [--prefix DIR] [--engine ID]
  *        [--movie-log FILE] [--all]     (--all: do not stop after the first story movie)
  */
 @file:JvmName("MainKt")
 
-import com.winlator.cmod.testlab.*
+import com.vnlator.suite.*
 import java.awt.Rectangle
 import java.awt.Robot
 import java.awt.Toolkit

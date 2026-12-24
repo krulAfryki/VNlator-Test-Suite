@@ -1,8 +1,5 @@
 package com.vnlator.suite
 
-import com.winlator.cmod.core.VnLogText
-import com.winlator.cmod.core.VnLogProc
-import com.winlator.cmod.widget.hud.HudSampler
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -87,10 +84,12 @@ class LogFacts(private val clock: () -> Long = System::currentTimeMillis) {
 /** CPU use, decoder threads and open movie files of the game's processes, from /proc. No Android code. */
 class ProcessFacts(private val movieFiles: Set<String> = emptySet(), private val root: File = File("/proc"),
                    private val ticksPerSecond: Long = 100) {
-    class Sample(val cpu: Double, val movie: MovieSignal?, val running: Boolean)
+    /** [threads] tells a busy loop from a stuck call; null on the first sample. */
+    class Sample(val cpu: Double, val movie: MovieSignal?, val running: Boolean, val threads: ThreadLoad? = null)
 
-    private val proc = VnLogProc(root)
+    private val proc = ProcThreads(root)
     private var before = emptyMap<Int, Long>()
+    private var uninterruptible = emptySet<Int>()
     private var beforeAt = 0L
 
     /** [logName]: the movie Wine's log named lately, used when no file is open. */
@@ -98,17 +97,24 @@ class ProcessFacts(private val movieFiles: Set<String> = emptySet(), private val
         val threads = pids.flatMap { proc.threads(it) }
         val ticks = threads.associate { it.tid to it.ticks }
         val used = ticks.entries.sumOf { (tid, t) -> maxOf(0, t - (before[tid] ?: t)) }
-        val cpu = if (before.isEmpty() || nowMs <= beforeAt) -1.0 else used * 1000.0 / (nowMs - beforeAt) * 100 / ticksPerSecond
+        val percent = if (before.isEmpty() || nowMs <= beforeAt) 0.0 else 1000.0 / (nowMs - beforeAt) * 100 / ticksPerSecond
+        val cpu = if (before.isEmpty() || nowMs <= beforeAt) -1.0 else used * percent
+        val busiest = threads.maxByOrNull { maxOf(0, it.ticks - (before[it.tid] ?: it.ticks)) }
+        // In uninterruptible sleep for two samples in a row: a call into the system that does not come back.
+        val sleeping = threads.filter { it.state == 'D' }.mapTo(HashSet()) { it.tid }
+        val load = if (cpu < 0 || busiest == null) null else ThreadLoad(maxOf(0, busiest.ticks - (before[busiest.tid] ?: busiest.ticks)) * percent,
+            busiest.name, sleeping.any { it in uninterruptible })
+        uninterruptible = sleeping
         before = ticks
         beforeAt = nowMs
-        val format = HudSampler.movie(threads.map { it.name })
+        val format = MovieThreads.format(threads.map { it.name })
         val file = pids.firstNotNullOfOrNull { openMovie(it) }
         val movie = when {
             file != null -> MovieSignal("file", file, format.orEmpty())
             format != null -> MovieSignal("wine", logName, format)
             else -> null
         }
-        return Sample(cpu, movie, pids.isNotEmpty())
+        return Sample(cpu, movie, pids.isNotEmpty(), load)
     }
 
     /** The name of a movie file the process has open. */

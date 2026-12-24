@@ -10,13 +10,13 @@ import java.util.zip.Inflater
 
 /** The real models on the JVM build of ONNX Runtime. Skipped where one of them was not fetched; CI fetches both. */
 class OcrReaderTest {
-    private val models = File("src/main/assets/testlab/ocr")
+    private val models = File("../models")
 
     @Test
     fun readsMenuWords() {
-        assumeTrue("no models: run .github/scripts/fetch-testlab-ocr.sh app/src/main/assets",
+        assumeTrue("no models: run lab/fetch-ocr.sh models",
             File(models, OcrReader.DETECTOR).isFile && File(models, OcrReader.RECOGNIZER).isFile)
-        assumeTrue("no ONNX Runtime for the host: run .github/scripts/fetch-testlab-ocr-jvm.sh",
+        assumeTrue("no ONNX Runtime for the host: run lab/fetch-ocr-jvm.sh",
             runCatching { Class.forName("ai.onnxruntime.OrtEnvironment") }.isSuccess)
         OcrReader(models).use { reader ->
             val lines = reader.read(picture())

@@ -48,11 +48,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.winlator.cmod.R
 
 /* The screens of the test mode; no state of their own beyond what is open. */
 
@@ -107,10 +105,10 @@ private fun Label(text: String) {
 @Composable
 fun SetupScreen(model: SetupModel, actions: SetupActions, badge: @Composable (GameChoice) -> Unit) {
     val games = model.games
-    Screen(stringResource(R.string.testlab_title)) {
+    Screen(Texts.title) {
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
-                Text(stringResource(R.string.testlab_intro), style = MaterialTheme.typography.bodyMedium,
+                Text(Texts.intro, style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             items(model.warnings) { warning ->
@@ -124,48 +122,48 @@ fun SetupScreen(model: SetupModel, actions: SetupActions, badge: @Composable (Ga
                 Card {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(stringResource(R.string.testlab_overlay), fontWeight = FontWeight.SemiBold)
-                            Text(stringResource(R.string.testlab_overlay_desc), style = MaterialTheme.typography.bodySmall,
+                            Text(Texts.overlay, fontWeight = FontWeight.SemiBold)
+                            Text(Texts.overlayDesc, style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        TextButton(actions::allowOverlay) { Text(stringResource(R.string.testlab_allow)) }
+                        TextButton(actions::allowOverlay) { Text(Texts.allow) }
                     }
                 }
             }
             item {
                 Card {
                     val o = model.options
-                    Label(stringResource(R.string.testlab_minutes))
+                    Label(Texts.minutes)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (m in listOf(5, 10, 20, 30)) FilterChip(o.minutes == m, { actions.options(o.copy(minutes = m)) }, { Text("$m") })
                     }
-                    Label(stringResource(R.string.testlab_tries))
+                    Label(Texts.tries)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (t in 1..TestRun.MAX_TRIES) FilterChip(o.tries == t, { actions.options(o.copy(tries = t)) }, { Text("$t") })
                     }
-                    Label(stringResource(R.string.testlab_after_movie))
+                    Label(Texts.afterMovie)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(o.afterMovie == AfterMovie.NEXT_GAME, { actions.options(o.copy(afterMovie = AfterMovie.NEXT_GAME)) },
-                            { Text(stringResource(R.string.testlab_after_next)) })
+                            { Text(Texts.afterNext) })
                         FilterChip(o.afterMovie == AfterMovie.GO_ON, { actions.options(o.copy(afterMovie = AfterMovie.GO_ON)) },
-                            { Text(stringResource(R.string.testlab_after_go_on)) })
+                            { Text(Texts.afterGoOn) })
                     }
                     Row(Modifier.clickable { actions.options(o.copy(dimScreen = !o.dimScreen)) }, verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(o.dimScreen, { actions.options(o.copy(dimScreen = it)) })
-                        Text(stringResource(R.string.testlab_dim))
+                        Text(Texts.dim)
                     }
                 }
             }
             if (games == null) item { Box(Modifier.fillMaxWidth(), Alignment.Center) { CircularProgressIndicator() } }
-            else if (games.isEmpty()) item { Text(stringResource(R.string.testlab_no_games)) }
+            else if (games.isEmpty()) item { Text(Texts.noGames) }
             else {
                 item {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.Center) {
-                        Text(stringResource(R.string.testlab_selected, games.count { it.checked }, games.size),
+                        Text(Texts.selected(games.count { it.checked }, games.size),
                             Modifier.align(Alignment.CenterVertically).padding(end = 8.dp))
-                        TextButton({ actions.selectAll(true) }) { Text(stringResource(R.string.testlab_select_all)) }
-                        TextButton({ actions.selectAll(false) }) { Text(stringResource(R.string.testlab_select_none)) }
-                        TextButton(actions::selectUntested) { Text(stringResource(R.string.testlab_select_untested)) }
+                        TextButton({ actions.selectAll(true) }) { Text(Texts.selectAll) }
+                        TextButton({ actions.selectAll(false) }) { Text(Texts.selectNone) }
+                        TextButton(actions::selectUntested) { Text(Texts.selectUntested) }
                     }
                 }
                 items(games, key = { it.key }) { game ->
@@ -190,13 +188,13 @@ fun SetupScreen(model: SetupModel, actions: SetupActions, badge: @Composable (Ga
                 }
             }
             if (model.pastRuns.isNotEmpty()) {
-                item { Label(stringResource(R.string.testlab_past_runs)) }
+                item { Label(Texts.pastRuns) }
                 items(model.pastRuns, key = { "run:" + it.id }) { run -> Card(onClick = { actions.openRun(run.id) }) { Text(run.label) } }
             }
         }
         Spacer(Modifier.height(8.dp))
         Button(actions::start, Modifier.fillMaxWidth().height(52.dp), enabled = games?.any { it.checked } == true) {
-            Text(stringResource(R.string.testlab_start), style = MaterialTheme.typography.titleMedium)
+            Text(Texts.start, style = MaterialTheme.typography.titleMedium)
         }
     }
 }
@@ -204,7 +202,7 @@ fun SetupScreen(model: SetupModel, actions: SetupActions, badge: @Composable (Ga
 /** Between two games. */
 @Composable
 fun ProgressScreen(headline: String, message: String, finished: List<Pair<String, Outcome>>, onStop: (() -> Unit)?) {
-    Screen(stringResource(R.string.testlab_title)) {
+    Screen(Texts.title) {
         Text(headline, style = MaterialTheme.typography.titleMedium)
         Row(Modifier.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
@@ -216,23 +214,23 @@ fun ProgressScreen(headline: String, message: String, finished: List<Pair<String
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Dot(colorOf(outcome))
                     Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(stringResource(outcomeText(outcome)), style = MaterialTheme.typography.bodySmall)
+                    Text(Texts.outcome(outcome), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
-        if (onStop != null) OutlinedButton(onStop, Modifier.fillMaxWidth()) { Text(stringResource(R.string.testlab_stop)) }
+        if (onStop != null) OutlinedButton(onStop, Modifier.fillMaxWidth()) { Text(Texts.stop) }
     }
 }
 
 interface ResultActions {
     fun export()
-    fun upload()
+    fun publish()
     fun retryFailed()
     fun resume()
     fun done()
 }
 
-private fun colorOf(status: TestStatus) = when (status) {
+fun colorOf(status: TestStatus) = when (status) {
     TestStatus.WORKS -> Color(0xFF66BB6A)
     TestStatus.MINOR -> Color(0xFFFFB74D)
     TestStatus.BROKEN -> Color(0xFFEF5350)
@@ -247,38 +245,20 @@ private fun Dot(color: Color) {
     Spacer(Modifier.width(8.dp))
 }
 
-fun outcomeText(outcome: Outcome) = when (outcome) {
-    Outcome.NOT_TESTED -> R.string.testlab_outcome_none
-    Outcome.NO_START -> R.string.testlab_outcome_no_start
-    Outcome.NO_PICTURE -> R.string.testlab_outcome_no_picture
-    Outcome.CRASHED -> R.string.testlab_outcome_crashed
-    Outcome.HUNG -> R.string.testlab_outcome_hung
-    Outcome.STARTS -> R.string.testlab_outcome_starts
-    Outcome.REACHES_TITLE -> R.string.testlab_outcome_title
-    Outcome.PLAYS -> R.string.testlab_outcome_plays
-}
-
-private fun movieText(state: MovieState) = when (state) {
-    MovieState.WORKS -> R.string.testlab_movies_ok
-    MovieState.BROKEN -> R.string.testlab_movies_broken
-    MovieState.NONE -> R.string.testlab_movies_none
-    MovieState.UNKNOWN -> R.string.testlab_movies_unseen
-}
-
 /**
  * The popup of the end of a run: what works, what does not and why. [picture] loads the small pictures of a game.
  * [busy]: the pack is being written.
  */
 @Composable
 fun ResultScreen(report: TestReport, pictures: Map<String, List<Bitmap>>, stopReason: String, canContinue: Boolean,
-                 busy: Boolean, actions: ResultActions, initiallyOpen: String? = null) {
+                 busy: Boolean, actions: ResultActions, canPublish: Boolean = false, initiallyOpen: String? = null) {
     var open by remember { mutableStateOf(initiallyOpen) }
     val counts = report.games.groupingBy { testStatus(it) }.eachCount()
     fun n(s: TestStatus) = counts[s] ?: 0
-    Screen(stringResource(R.string.testlab_results)) {
-        Text(stringResource(R.string.testlab_count, report.games.size, n(TestStatus.WORKS), n(TestStatus.MINOR),
+    Screen(Texts.results) {
+        Text(Texts.count(report.games.size, n(TestStatus.WORKS), n(TestStatus.MINOR),
             n(TestStatus.BROKEN), n(TestStatus.NOT_TESTED)))
-        if (stopReason.isNotEmpty()) Text(stringResource(R.string.testlab_stopped, stopReason),
+        if (stopReason.isNotEmpty()) Text(Texts.stopped(stopReason),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         Spacer(Modifier.height(8.dp))
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -287,9 +267,9 @@ fun ResultScreen(report: TestReport, pictures: Map<String, List<Bitmap>>, stopRe
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Dot(colorOf(testStatus(game)))
                         Text(game.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(stringResource(outcomeText(game.outcome)), style = MaterialTheme.typography.bodySmall)
+                        Text(Texts.outcome(game.outcome), style = MaterialTheme.typography.bodySmall)
                     }
-                    if (game.outcome != Outcome.NOT_TESTED) Text(stringResource(movieText(movieState(game))),
+                    if (game.outcome != Outcome.NOT_TESTED) Text(Texts.movies(movieState(game)),
                         style = MaterialTheme.typography.bodySmall,
                         color = if (movieState(game) == MovieState.BROKEN) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                     if (game.reason.isNotEmpty()) Text(game.reason, style = MaterialTheme.typography.bodySmall,
@@ -299,19 +279,19 @@ fun ResultScreen(report: TestReport, pictures: Map<String, List<Bitmap>>, stopRe
             }
         }
         Spacer(Modifier.height(8.dp))
-        Buttons(canContinue, busy, n(TestStatus.BROKEN) + n(TestStatus.MINOR) > 0, actions)
+        Buttons(canContinue, busy, n(TestStatus.BROKEN) + n(TestStatus.MINOR) > 0, canPublish, actions)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Buttons(canContinue: Boolean, busy: Boolean, anyFailed: Boolean, actions: ResultActions) {
+private fun Buttons(canContinue: Boolean, busy: Boolean, anyFailed: Boolean, canPublish: Boolean, actions: ResultActions) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (canContinue) Button(actions::resume) { Text(stringResource(R.string.testlab_continue)) }
-        Button(actions::export, enabled = !busy) { Text(stringResource(R.string.testlab_export)) }
-        OutlinedButton(actions::upload, enabled = !busy) { Text(stringResource(R.string.testlab_upload)) }
-        if (anyFailed) OutlinedButton(actions::retryFailed, enabled = !busy) { Text(stringResource(R.string.testlab_retry_failed)) }
-        OutlinedButton(actions::done) { Text(stringResource(R.string.testlab_done)) }
+        if (canContinue) Button(actions::resume) { Text(Texts.resume) }
+        Button(actions::export, enabled = !busy) { Text(Texts.export) }
+        if (canPublish) OutlinedButton(actions::publish, enabled = !busy) { Text(Texts.publish) }
+        if (anyFailed) OutlinedButton(actions::retryFailed, enabled = !busy) { Text(Texts.retryFailed) }
+        OutlinedButton(actions::done) { Text(Texts.done) }
     }
 }
 
@@ -320,7 +300,7 @@ private fun Details(game: GameReport, pictures: List<Bitmap>) {
     Spacer(Modifier.height(6.dp))
     val facts = listOf(game.engine, game.exe).filter { it.isNotEmpty() }.joinToString(" · ")
     if (facts.isNotEmpty()) Text(facts, style = MaterialTheme.typography.bodySmall)
-    if (game.setup.isNotEmpty()) Text(stringResource(R.string.testlab_setup, game.setup), style = MaterialTheme.typography.bodySmall)
+    if (game.setup.isNotEmpty()) Text(Texts.setup(game.setup), style = MaterialTheme.typography.bodySmall)
     for (movie in game.movies) Text("▶ ${movie.name.ifEmpty { movie.format }}  ${movie.format}  ${movie.verdict.name.lowercase()}  ${movie.seconds.toInt()} s",
         style = MaterialTheme.typography.bodySmall)
     for (problem in game.problems.take(12)) Text("• $problem", style = MaterialTheme.typography.bodySmall)

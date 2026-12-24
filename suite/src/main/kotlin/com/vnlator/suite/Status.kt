@@ -1,5 +1,20 @@
 package com.vnlator.suite
 
+/** YES: movie files in the game folder. PROBABLY: names or signatures of movies inside archives. UNKNOWN: gave up. */
+enum class MoviesInFiles {
+    YES, PROBABLY, NONE_FOUND, UNKNOWN;
+
+    companion object {
+        /** From [com.winlator.cmod.suite.MovieFacts.state], which names the answer FOUND or MAYBE. */
+        fun of(state: String) = when (state) {
+            "FOUND", "YES" -> YES
+            "MAYBE", "PROBABLY" -> PROBABLY
+            "NONE_FOUND" -> NONE_FOUND
+            else -> UNKNOWN
+        }
+    }
+}
+
 /** What the library shows about a game. */
 enum class TestStatus { WORKS, MINOR, BROKEN, NOT_TESTED }
 
