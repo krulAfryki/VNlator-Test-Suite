@@ -28,16 +28,17 @@ branch). The app implements `SuiteHost`, `HostGame`, `RunningGame`; the suite `T
 |---|---|
 | `Suite` | entry point; watchdog answers |
 | `TestScreen`, `TestLabScreens`, `Theme`, `Texts` | setup, progress and results screens; between two games |
-| `TestSession`, `SessionHud` | one start of a game: pictures, player, input, result, on-screen display |
+| `TestSession` | one start of a game: pictures, player, input, result |
+| `SessionHud`, `ManualControl` | diagnostic display (what the reader saw, aim, pointer, hang signs) and the user's hand on the mouse; every touch goes to `SessionHud.handleTouch` first |
 | `RunController`, `TestRun`, `RunStore` | the run on disk (the app restarts after every game), settings and saves |
 | `AutoPlayer`, `HoverProbe`, `PlayerWords`, `ScreenAnalysis`, `EngineSkip` | playing without a person (no Android code) |
-| `EndRules`, `HangWatch`, `CrashFacts` | when a start is over |
+| `EndRules`, `HangWatch`, `CrashFacts` | when a start is over: crash lines of Wine, winedbg, error boxes, a picture that stands |
 | `MovieJudge`, `GameSignals` | movies, message boxes, CPU and threads |
 | `Ocr*` | text reader (lab/ocr.md) |
 | `TestReport`, `ReportZip`, `Status`, `Json` | the report |
 
 `lab/` runs the player against real games on Linux (needs the app repository's `tools/vnlab`, see `lab/play.sh`).
-Dark or locked screen, pause and "play myself" stop all clocks; "play myself" ends with a new player that looks at
-the screen afresh.
+Dark or locked screen, pause and "play myself" stop all clocks; after "play myself"
+`AutoPlayer.reset()` looks at the screen afresh.
 
 Not yet run on a phone.

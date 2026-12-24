@@ -12,7 +12,7 @@ import java.util.zip.InflaterInputStream
  * once); colours and background are made here. Skipped like [OcrReaderTest] where the models were not fetched.
  */
 class MenuPictureTest {
-    private val models = File("src/main/assets/testlab/ocr")
+    private val models = File("../models")
 
     @Test fun thinPaleMenuStartsWithStart() {
         val picture = picture("pale-menu") { x, y ->

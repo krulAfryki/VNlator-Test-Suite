@@ -44,8 +44,8 @@ class TestSession private constructor(
     @Volatile private var guestExit = false
     /** When the test paused the game or handed it to the user (elapsedRealtime), 0 while the player plays. */
     @Volatile private var pausedAt = 0L
-    /** A pause by a stray touch ends by itself; one the user chose does not. */
-    @Volatile private var touchPause = false
+    /** A pause by the back key ends by itself; one the user chose does not. */
+    @Volatile private var keyPause = false
     @Volatile private var manual = false
     /** The user played: the player has to look at the screen anew. */
     @Volatile private var renew = false
@@ -66,28 +66,15 @@ class TestSession private constructor(
     private var stage = Stage.STARTING
     private var target: Pair<Float, Float>? = null
     private var doing = ""
+    private var seen: List<SeenBox> = emptyList()
 
-    // What players before the last one saw (one player per stretch without the user's hands on the game).
-    private val pastMovies = ArrayList<MovieResult>()
-    private var pastChoices = 0
-    private var pastTextScreens = 0
     private var bestStage = Stage.STARTING
-    private var reader: ReadRecorder? = null
 
     private var protection: String? = null
     private var movieState = MoviesInFiles.UNKNOWN
     private var movieFiles = emptySet<String>()
     private var movieCount = 0
     private var setupText = ""
-
-    /** The text reader, shared by the players of this start; keeps the last boxes for the HUD. */
-    private class ReadRecorder(private val reader: TextReader) : TextReader {
-        @Volatile var boxes: List<TextBox> = emptyList()
-        override fun read(frame: Frame): List<TextBox> = reader.read(frame).also { boxes = it }
-        /** A player that is replaced must not close the models. */
-        override fun close() {}
-        fun release() = reader.close()
-    }
 
     /** Registers for the game's log and starts the player thread. */
     override fun start() {
@@ -148,17 +135,14 @@ class TestSession private constructor(
 
     /** Back: pause, or go on. */
     override fun onBack() {
-        if (pausedAt == 0L) { pausedAt = SystemClock.elapsedRealtime(); touchPause = true } else resumePlay()
+        if (pausedAt == 0L) { pausedAt = SystemClock.elapsedRealtime(); keyPause = true } else resumePlay()
     }
 
-    /** While the user plays, only the HUD takes touches; otherwise a touch elsewhere pauses or resumes the test. */
-    override fun handleTouch(event: MotionEvent): Boolean {
-        val view = hud ?: return false
-        if (view.handleTouch(event)) return true
-        if (manual) return false
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) onBack()
-        return true
-    }
+    /**
+     * The HUD decides: false is for its own buttons, everything else is the user's hand on the mouse or is swallowed,
+     * so that a stray touch neither reaches the game nor stops the test.
+     */
+    override fun handleTouch(event: MotionEvent): Boolean = hud?.handleTouch(event) ?: false
 
     override fun dispose() {
         alive = false
@@ -183,7 +167,7 @@ class TestSession private constructor(
     override fun pause(on: Boolean) {
         if (!on) return resumePlay()
         manual = false
-        touchPause = false
+        keyPause = false
         pausedAt = SystemClock.elapsedRealtime()
     }
 
@@ -191,7 +175,7 @@ class TestSession private constructor(
         if (!on) return resumePlay()
         manual = true
         renew = true
-        touchPause = false
+        keyPause = false
         pausedAt = SystemClock.elapsedRealtime()
     }
 
@@ -213,9 +197,8 @@ class TestSession private constructor(
             store.beat()
             prepareFacts()
             store.beat()
-            reader = OcrReader.create(host.suiteDir)?.let(::ReadRecorder)
             player = createPlayer()
-            loop(player) { player = it }
+            loop(player)
         } catch (e: InterruptedException) {
             // The activity went away.
         } catch (e: Throwable) {
@@ -224,7 +207,7 @@ class TestSession private constructor(
             finish(player, "the test player failed", false)
         } finally {
             releaseAll()
-            try { player?.close(); reader?.release() } catch (e: Exception) { Log.w(TAG, "close", e) }
+            try { player?.close() } catch (e: Exception) { Log.w(TAG, "close", e) }
         }
     }
 
@@ -240,23 +223,12 @@ class TestSession private constructor(
     }
 
     private fun createPlayer(): AutoPlayer = AutoPlayer(
-        reader,
+        OcrReader.create(host.suiteDir),
         PlayerOptions(stopAfterStoryMovie = state.options.afterMovie == AfterMovie.NEXT_GAME,
             engine = hostGame.engineId.ifEmpty { null }),
         { grab(BIG_WIDTH) })
 
-    /** Keeps what [old] saw and returns a player that knows nothing about the screen yet. */
-    private fun renewed(old: AutoPlayer): AutoPlayer {
-        old.finish(SystemClock.elapsedRealtime())
-        pastMovies.addAll(old.movies)
-        pastChoices += old.choices
-        pastTextScreens += old.textScreens
-        old.close()
-        return createPlayer()
-    }
-
-    private fun loop(first: AutoPlayer, replaced: (AutoPlayer) -> Unit) {
-        var player = first
+    private fun loop(player: AutoPlayer) {
         val processes = ProcessFacts(movieFiles)
         val limitMs = state.options.minutes * 60_000L
         var last = SystemClock.elapsedRealtime()
@@ -285,7 +257,7 @@ class TestSession private constructor(
                 return
             }
             if (skip) return skipped(player, pictureSeen)
-            if (pausedAt != 0L && touchPause && now - pausedAt > PAUSE_MS) resumePlay()
+            if (pausedAt != 0L && keyPause && now - pausedAt > PAUSE_MS) resumePlay()
             // Covered (a call), in the background, locked, paused or in the user's hands: the clocks stand still.
             val off = screenOff(activity)
             if (off && !screenWasOff) problem("the screen went off during the test; it waited until it was on again")
@@ -303,8 +275,7 @@ class TestSession private constructor(
             }
             if (renew) {
                 renew = false
-                player = renewed(player)
-                replaced(player)
+                player.reset()
                 changedAtMs = activeMs
             }
             activeMs += now - last
@@ -329,7 +300,9 @@ class TestSession private constructor(
             val step = player.step(frame, signals)
             stage = step.stage
             bestStage = maxOf(bestStage, step.stage)
-            step.note?.let { doing = it; event(it) }
+            step.note?.let { event(it) }
+            doing = player.doing
+            seen = player.lastBoxes
             if (stage != lastStage) {
                 lastStage = stage
                 screenshot(stage.name.lowercase())
@@ -372,14 +345,19 @@ class TestSession private constructor(
     }
 
     private fun show(mode: HudState.Mode, cpu: Double, stillSeconds: Int, movie: String) {
-        val aim = target
-        val boxes = reader?.boxes.orEmpty().map {
-            HudBox(it.left, it.top, it.right, it.bottom, it.text,
-                aim != null && aim.first in it.left..it.right && aim.second in it.top..it.bottom)
-        }
+        // Boxes from before a click on them are kept by the player while it waits for the answer.
+        val boxes = seen.map { HudBox(it.left, it.top, it.right, it.bottom, it.text, it.chosen) }
         val info = HudState(state.done + 1, state.games.size, game.name, (activeMs / 1000).toInt(), stage, doing, cpu, running.fps(),
-            stillSeconds, "", movie, aim, boxes, lastLog, mode)
+            stillSeconds, waiting(cpu, stillSeconds), movie, target, boxes, lastLog, mode)
         activity.runOnUiThread { hud?.update(info) }
+    }
+
+    /** What the HUD says while a hang is not certain yet. */
+    private fun waiting(cpu: Double, stillSeconds: Int) = when {
+        stillSeconds < SUSPICIOUS_S -> ""
+        cpu < 0 -> "nothing changes"
+        cpu < 50 -> "nothing changes and the game does nothing"
+        else -> "nothing changes, the game is working"
     }
 
     /** The user wants the next game: what was reached counts, nothing is tried again. */
@@ -393,7 +371,7 @@ class TestSession private constructor(
                        skippedByUser: Boolean = false) {
         if (!ended.compareAndSet(false, true)) return
         player?.finish(SystemClock.elapsedRealtime())
-        val movies = pastMovies + player?.movies.orEmpty()
+        val movies = player?.movies.orEmpty()
         val seconds = activeMs / 1000.0
         val reached = maxOf(bestStage, stage)
         val (ruled, rule) = OutcomeRules.decide(Facts(window, pictureSeen, exited, hung, reached,
@@ -429,8 +407,8 @@ class TestSession private constructor(
             starts = game.attempts,
             seconds = seconds.toInt(),
             stage = reached,
-            choices = pastChoices + (player?.choices ?: 0),
-            textScreens = pastTextScreens + (player?.textScreens ?: 0),
+            choices = player?.choices ?: 0,
+            textScreens = player?.textScreens ?: 0,
             moviesInFiles = movieState,
             movies = movies,
             fpsAvg = facts.fpsAvg,
@@ -555,8 +533,9 @@ class TestSession private constructor(
         private const val BIG_WIDTH = 1280
         private const val SHOT_WIDTH = 960
         private const val MAX_SHOTS = 40
-        /** A touch pauses the player; a stray one must not stall the run for good. */
+        /** Back pauses the player; a stray press must not stall the run for good. */
         private const val PAUSE_MS = 3 * 60_000L
+        private const val SUSPICIOUS_S = 20
         private const val GONE_MS = 8_000L
 
         /** The session of this game, when it was started by the run that is going on. */
