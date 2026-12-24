@@ -1,0 +1,811 @@
+package com.vnlator.suite
+
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+data class PlayerOptions(
+    /** Say FINISHED as soon as a movie of the story has a verdict. */
+    val stopAfterStoryMovie: Boolean = true,
+    /** Engine id of core/VnEngine.kt, for [EngineSkip]. */
+    val engine: String? = null
+)
+
+/**
+ * Plays a visual novel without a person. It never closes the game, never uses Alt+F4, never chooses save, load,
+ * delete or a web page. [step] is called from one thread; text is read on a thread of its own.
+ */
+class AutoPlayer(
+    private val reader: TextReader? = null,
+    private val options: PlayerOptions = PlayerOptions(),
+    /** A larger picture than [step] gets, for reading text; asked on the [step] thread. */
+    private val ocrFrame: (() -> Frame?)? = null,
+    ocrExecutor: Executor? = null
+) : Player, AutoCloseable {
+
+    private val SLOT_NUMBER = PlayerWords.normalize("No.0")
+
+    override var stage = Stage.STARTING
+        private set
+    override var choices = 0
+        private set
+    override var textScreens = 0
+        private set
+
+    private val judge = MovieJudge()
+    private val engine = EngineSkip.of(options.engine)
+    val movies: List<MovieResult> get() = judge.results
+
+    private val ownExecutor: ExecutorService? = if (reader != null && ocrExecutor == null)
+        Executors.newSingleThreadExecutor { Thread(it, "testlab-ocr").apply { isDaemon = true } } else null
+    private val executor: Executor? = ocrExecutor ?: ownExecutor
+
+    // The picture
+    private var thumb: Thumb? = null
+    private var lastFrame: Frame? = null
+    private var anchor: Thumb? = null
+    private var changedAt = 0L
+    private var now = 0L
+    private var startedAt = -1L
+    private var blankSince = -1L
+
+    // Text reading
+    private class Read(val key: Thumb, val boxes: List<TextBox>)
+    @Volatile private var readResult: Read? = null
+    @Volatile private var readBusy = false
+    private var readSince = 0L
+    private var readFailures = 0
+    private var reads = 0
+
+    // What was done
+    private var ctrlHeld = false
+    private var useCtrl = true
+    private var movieCutByCtrl = false
+    private var notes = ArrayDeque<String>()
+    private var quietUntil = 0L
+    private var done = false
+    private var movieSkip = 0
+
+    // Intro and title
+    private var introClicks = 0
+    private var titleThumb: Thumb? = null
+    private var titleAt = -1L
+    private var titleEntry = 0
+    /** Entries of the menu that led nowhere (as points), and the last menu seen. */
+    private val failedEntries = ArrayList<Pair<Float, Float>>()
+    private var chosenEntry: Pair<Float, Float>? = null
+    private var menuKey: Thumb? = null
+    private var menu: List<Area> = emptyList()
+    /** The words of the menu when an entry was clicked, where it was, and the words that did nothing. */
+    private var wordsBefore: Set<String> = emptySet()
+    private var wordsNow: Set<String> = emptySet()
+    private var clickedAt: Pair<Float, Float>? = null
+    private val deadWords = ArrayList<String>()
+    private var submenus = 0
+    private var dialogEnters = 0
+    private var titleChecking = false
+    private var titleReturns = 0
+    private var storyScreensAtStart = 0
+
+    // Story
+    private var progressAt = 0L
+    private var countedAt = 0L
+    private var progressThumb: Thumb? = null
+    private var ladder = 0
+    private var ctrlSince = 0L
+    private var ctrlProgress = 0
+    private var ctrlFailures = 0
+    private var clickMode = false
+    private var clickModeCount = 0
+    private var toggleCheck: Thumb? = null
+    private var toggleRight = false
+    private var skipPressed = false
+    private var sameSince = 0L
+    private var sameThumb: Thumb? = null
+
+    private class Choice(val key: Thumb, var next: Int)
+    private val choiceMemory = ArrayList<Choice>()
+    private var rightClicked: Thumb? = null
+    private var rightClicks = 0
+
+    private var probe: HoverProbe? = null
+    private var probeDone: Thumb? = null
+
+    private var dialogText: String? = null
+    private var dialogTries = 0
+
+    override fun step(frame: Frame?, signals: Signals): Step {
+        now = signals.nowMs
+        if (startedAt < 0) {
+            startedAt = now
+            changedAt = now
+            progressAt = now
+        }
+        if (!signals.alive) {
+            judge.finish(now, crashed = true)?.let { note(movieNote(it)) }
+            return Step(stage, emptyList(), 1000, takeNote())
+        }
+        if (frame == null || !signals.windowSeen) {
+            val acts = if (signals.dialog != null) dialog(signals.dialog) else emptyList()
+            return Step(stage, acts, 500, takeNote())
+        }
+        lastFrame = frame
+        val t = Thumb.of(frame)
+        observe(t)
+        if (stage == Stage.STARTING && !t.isBlank) {
+            stage = Stage.INTRO
+            note("first picture")
+        }
+
+        if (signals.movie != null && !judge.running) movieCutByCtrl = ctrlHeld
+        val verdict = judge.observe(t, signals, stage)
+        if (verdict != null) {
+            note(movieNote(verdict))
+            // A movie known by the picture only is not proof enough to end the test there.
+            // A movie that was gone at once says nothing: our own skip key may have ended it.
+            val proof = if (verdict.source != "picture") verdict.verdict != MovieVerdict.UNCLEAR
+            else verdict.verdict == MovieVerdict.PLAYED && verdict.seconds >= 15
+            if (verdict.verdict == MovieVerdict.UNCLEAR && verdict.seconds < 9 && movieCutByCtrl) {
+                useCtrl = false
+                note("the skip key ended the movie: clicking through the story from here")
+            }
+            if (verdict.stage == Stage.STORY && proof && options.stopAfterStoryMovie) done = true
+            // Skip it. A click in a free corner, not where a menu may be.
+            movieSkip = 1
+        }
+        if (judge.running) {
+            val acts = ArrayList<Act>()
+            release(acts)
+            probe = null
+            progressAt = now
+            return Step(stage, acts, 100, takeNote())
+        }
+        if (done) {
+            val acts = ArrayList<Act>()
+            release(acts)
+            stage = Stage.FINISHED
+            return Step(stage, acts, 1000, takeNote())
+        }
+        if (movieSkip > 0) return skipMovie(signals)
+
+        if (signals.dialog != null) return finishStep(dialog(signals.dialog), 1200)
+        dialogText = null
+
+        probe?.let { p ->
+            // Words that arrive while probing are better than the probe.
+            val read = readResult
+            if (!p.choicesOnly && read != null && (stage == Stage.INTRO || stage == Stage.TITLE) && ScreenAnalysis.similar(read.key, t, 0.1) &&
+                (best(read.boxes, PlayerWords.NEW_GAME) != null || best(read.boxes, PlayerWords.LAUNCH) != null)) {
+                probe = null
+            } else return probeStep(p, t)
+        }
+
+        if (now < quietUntil) return Step(stage, emptyList(), (quietUntil - now).coerceAtMost(300), takeNote())
+
+        // Something big keeps moving: hands off until it is clear whether this is a movie.
+        val moving = judge.movingFor(now)
+        if (moving in 1..6000 && (stage != Stage.STORY || moving > 1500)) {
+            val acts = ArrayList<Act>()
+            release(acts)
+            return Step(stage, acts, 150, takeNote())
+        }
+
+        if (reader != null && readFailures < 3) {
+            val boxes = text(t)
+            if (boxes == null) {
+                // Wait for the reading, but not for ever: the story goes on with Ctrl held.
+                if (readBusy && now - readSince < 10_000 && !(stage == Stage.STORY && ctrlHeld)) return Step(stage, emptyList(), 200, takeNote())
+                // No probing and clicking before a new screen of the start or the title has been read.
+                if ((stage == Stage.INTRO || stage == Stage.TITLE) && !t.isBlank && calmFor < 2500 && now - quietUntil < 5000) {
+                    return Step(stage, emptyList(), 200, takeNote())
+                }
+            } else if (boxes.isNotEmpty()) {
+                // Not the Start button of Wine's task bar.
+                byWords(t, boxes.filterNot { it.centerY > 0.95f && it.centerX < 0.12f })?.let { return it }
+            }
+        }
+
+        return when (stage) {
+            Stage.STARTING -> waitForPicture(t)
+            Stage.INTRO -> intro(t)
+            Stage.TITLE -> title(t)
+            Stage.STORY -> story(t)
+            Stage.FINISHED -> Step(stage, emptyList(), 1000, takeNote())
+        }
+    }
+
+    /** The game is over for the caller (time limit, stopped): settles a movie that was still running. */
+    fun finish(nowMs: Long): List<MovieResult> {
+        judge.finish(nowMs)
+        return movies
+    }
+
+    override fun close() {
+        ownExecutor?.shutdown()
+        ownExecutor?.awaitTermination(10, TimeUnit.SECONDS)
+    }
+
+    // ---- picture and text ----
+
+    private fun observe(t: Thumb) {
+        val a = anchor
+        if (a == null || ScreenAnalysis.changed(a, t, 20) > 0.006) {
+            anchor = t
+            changedAt = now
+        }
+        blankSince = if (t.isBlank) (if (blankSince < 0) now else blankSince) else -1
+        thumb = t
+    }
+
+    private val calmFor get() = now - changedAt
+
+    /** The text of this screen, or null while it is not read yet. */
+    private fun text(t: Thumb): List<TextBox>? {
+        val last = readResult
+        if (last != null && ScreenAnalysis.similar(last.key, t, 0.02)) return last.boxes
+        if (readBusy || t.isBlank) return null
+        // New screen: read it when it stands still, or when it never does.
+        val settled = calmFor >= 600 || now - readSince > 5000
+        if (!settled || (stage == Stage.STORY && ctrlHeld && now - progressAt < 1200)) {
+            // An animated screen may be read from a moment ago.
+            return if (last != null && ScreenAnalysis.similar(last.key, t, 0.15) && now - readSince < 4000) last.boxes else null
+        }
+        val big = (if (ocrFrame != null) ocrFrame.invoke() else lastFrame) ?: return null
+        val copy = Frame(big.width, big.height, big.pixels.copyOf())
+        readBusy = true
+        readSince = now
+        reads++
+        executor?.execute {
+            try {
+                readResult = Read(t, reader!!.read(copy))
+            } catch (e: Exception) {
+                readFailures++
+            } finally {
+                readBusy = false
+            }
+        }
+        val fresh = readResult
+        return if (fresh != null && fresh.key === t) fresh.boxes else null
+    }
+
+    private fun best(boxes: List<TextBox>, words: List<String>): TextBox? {
+        var found: TextBox? = null
+        var score = 0
+        // The order of the words is their rank; an exact hit beats a partial one.
+        for ((rank, word) in words.withIndex()) for (box in boxes) {
+            val m = PlayerWords.match(box.text, word)
+            val s = if (m == 0) 0 else m * 1000 - rank
+            if (s > score) {
+                score = s
+                found = box
+            }
+        }
+        return found
+    }
+
+    private fun byWords(t: Thumb, boxes: List<TextBox>): Step? {
+        val all = boxes.joinToString("") { PlayerWords.normalize(it.text) }
+        wordsNow = boxes.map { PlayerWords.normalize(it.text) }.toSet()
+        submenu(t, boxes)?.let { return it }
+        val yes = best(boxes, PlayerWords.YES)
+        val no = best(boxes, PlayerWords.NO)
+
+        // Questions with two buttons.
+        if (PlayerWords.says(all, PlayerWords.ASKS_EXIT) || PlayerWords.says(all, PlayerWords.ASKS_NO)) {
+            if (no != null) return click(no, "question answered with no: ${no.text}")
+            if (yes != null) {
+                note("question without a no button, closed")
+                return finishStep(listOf(Act.RightClick(0.5f, 0.5f), Act.Wait(400), Act.Tap(Key.ESCAPE)), 1200)
+            }
+        }
+        if (yes != null && no != null) return click(yes, "question answered with yes")
+        best(boxes, PlayerWords.AGREE)?.let { return click(it, "agreed: ${it.text}") }
+
+        // Save and load screens: leave them, never pick a slot.
+        val slots = boxes.count { b -> PlayerWords.normalize(b.text).let { it.contains("NODATA") || it.contains("EMPTY") || it.startsWith(SLOT_NUMBER) || it.contains("データがありません") || it.contains("空き") } }
+        val heading = boxes.any { it.centerY < 0.2f && it.centerX < 0.5f && PlayerWords.matchAny(it.text, PlayerWords.SLOT_HEADING) == 2 }
+        if (slots >= 3 || heading) return leave(boxes, "save or load screen left")
+
+        // A screen that says what it wants.
+        if (PlayerWords.says(all, PlayerWords.ASKS_RIGHT_CLICK)) rightClick(t, "the screen asks for a right click")?.let { return it }
+        // Save, log or "back to the title" entries: a menu inside the game, never a title menu. Close it.
+        if (stage != Stage.STARTING && boxes.count { PlayerWords.matchAny(it.text, PlayerWords.IN_GAME) == 2 } >= 2 && !quickMenu(boxes)) {
+            return rightClick(t, "menu of the game closed")
+        }
+
+        val newGame = best(boxes.filter { b -> deadWords.count { it == PlayerWords.normalize(b.text) } < 2 }, PlayerWords.NEW_GAME)
+        val menu = listOf(PlayerWords.LOAD, PlayerWords.CONFIG, PlayerWords.EXIT, PlayerWords.EXTRA).count { best(boxes, it) != null }
+        val isTitle = menu >= 2 || newGame != null && menu >= 1
+        if (isTitle && !quickMenu(boxes)) {
+            if (stage == Stage.STORY && !titleChecking) {
+                backAtTitle()?.let { return it }
+            }
+            if (titleChecking && now - titleAt < 6000) return Step(stage, emptyList(), 300, takeNote())
+            val entries = if (newGame != null) listOf(newGame) else emptyList()
+            val entry = entries.getOrNull(titleEntry % maxOf(1, entries.size))
+            if (entry != null) {
+                stage = Stage.TITLE
+                return startGame(t, entry.centerX, entry.centerY, "title: ${entry.text}")
+            }
+        }
+        if (stage == Stage.STARTING || stage == Stage.INTRO) {
+            val live = boxes.filter { b -> deadWords.count { it == PlayerWords.normalize(b.text) } < 2 }
+            val launch = best(live, PlayerWords.LAUNCH) ?: newGame
+            if (launch != null) {
+                return if (launch === newGame) {
+                    stage = Stage.TITLE
+                    startGame(t, launch.centerX, launch.centerY, "start: ${launch.text}")
+                } else {
+                    deadWords.add(PlayerWords.normalize(launch.text))
+                    click(launch, "launcher: ${launch.text}")
+                }
+            }
+            // A lone button of a notice.
+            best(boxes, PlayerWords.OK)?.let { if (boxes.size <= 12) return click(it, "button: ${it.text}") }
+            return null
+        }
+        if (stage == Stage.TITLE && newGame != null) return startGame(t, newGame.centerX, newGame.centerY, "chosen: ${newGame.text}")
+
+        // A menu that opened over the story.
+        if (stage == Stage.STORY) {
+            val back = best(boxes, PlayerWords.BACK)
+            if (menu >= 2 && back != null) return click(back, "menu closed")
+            val decide = best(boxes, PlayerWords.OK)
+            if (decide != null && PlayerWords.says(all, PlayerWords.ASKS_NAME)) return click(decide, "name accepted")
+            val options = choiceBoxes(boxes)
+            if (options.isNotEmpty()) return choose(t, options.map { it.centerX to it.centerY }, options.joinToString(" / ") { it.text })
+            if (!skipPressed && ctrlFailures >= 2) best(boxes, PlayerWords.SKIP)?.let {
+                skipPressed = true
+                return click(it, "the game's skip button")
+            }
+        }
+        return null
+    }
+
+    /** "Start" that opens "Episode 1 / Load" next to it: the new entry is taken. */
+    private fun submenu(t: Thumb, boxes: List<TextBox>): Step? {
+        val at = clickedAt ?: return null
+        if (!titleChecking || now - titleAt !in 1500..9000 || submenus >= 2) return null
+        // Only when the screen around it is still the menu.
+        val title = titleThumb ?: return null
+        if (ScreenAnalysis.changed(title, t, 30) !in 0.004..0.15) return null
+        fun near(x: Float, y: Float) = abs(x - at.first) < 0.2f && y - at.second in 0.035f..0.28f
+        val fresh = boxes.filter { b ->
+            val word = PlayerWords.normalize(b.text)
+            word.length >= 3 && b.score > 0.85f && near(b.centerX, b.centerY) && wordsBefore.none { it.contains(word) || word.contains(it) && it.length > 2 } &&
+                PlayerWords.matchAny(b.text, PlayerWords.FORBIDDEN + PlayerWords.CONFIG + PlayerWords.BACK) == 0 &&
+                // New on the screen, not a word the first reading missed.
+                ScreenAnalysis.changed(title, t, 30, Area(b.left, b.top, b.right, b.bottom)) > 0.2
+        }
+        val entry = fresh.minByOrNull { it.centerY }
+        val point = if (entry != null) entry.centerX to entry.centerY else newPart(title, t, ::near) ?: return null
+        submenus++
+        note("sub-menu: ${entry?.text ?: "new entry below"}")
+        titleAt = now
+        clickedAt = point
+        readResult = null
+        return finishStep(listOf(Act.Click(point.first, point.second)), 2500)
+    }
+
+    /** The topmost thing that appeared below the clicked entry. */
+    private fun newPart(before: Thumb, t: Thumb, near: (Float, Float) -> Boolean): Pair<Float, Float>? {
+        val diff = ScreenAnalysis.changedCells(before, t, 30)
+        for (row in 0 until t.rows) {
+            val cols = (0 until t.cols).filter { diff[row * t.cols + it] && near(t.x(it), t.y(row)) }
+            if (cols.size >= 6) return t.x(cols[cols.size / 2]) to t.y(minOf(t.rows - 1, row + 1))
+        }
+        return null
+    }
+
+    /** The row of small buttons under the text window (SAVE LOAD ... CONFIG) is not a title menu. */
+    private fun quickMenu(boxes: List<TextBox>): Boolean {
+        val menu = boxes.filter { b -> PlayerWords.matchAny(b.text, PlayerWords.LOAD + PlayerWords.CONFIG + PlayerWords.SKIP + listOf("SAVE", "LOG", "AUTO", "QSAVE", "QLOAD")) > 0 }
+        return menu.size >= 3 && menu.all { it.centerY > 0.6f && it.bottom - it.top < 0.05f }
+    }
+
+    /** Lines that look like the choices of a story: a few short, centred lines above the text window. */
+    internal fun choiceBoxes(boxes: List<TextBox>): List<TextBox> {
+        val centred = boxes.filter {
+            abs(it.centerX - 0.5f) < 0.12f && it.centerY in 0.08f..0.68f && it.right - it.left < 0.8f &&
+                PlayerWords.normalize(it.text).length in 1..40
+        }.sortedBy { it.centerY }
+        if (centred.size !in 2..6) return emptyList()
+        // Lines of one paragraph sit close together; choice buttons have room between them.
+        for (i in 1 until centred.size) {
+            val gap = centred[i].top - centred[i - 1].bottom
+            if (gap < (centred[i].bottom - centred[i].top) * 0.3f) return emptyList()
+        }
+        // The same for the short last line of a paragraph, which is not centred (full-screen text).
+        if (centred.any { c ->
+                boxes.any { it !== c && it.left < c.right && it.right > c.left && it.top > c.centerY && it.top - c.bottom < (c.bottom - c.top) * 0.3f }
+            }) return emptyList()
+        return centred
+    }
+
+    // ---- actions ----
+
+    private fun note(text: String) {
+        notes.add(text)
+        if (System.getProperty("testlab.trace") != null) println("trace $now $text")
+    }
+
+    private fun takeNote(): String? = if (notes.isEmpty()) null else notes.joinToString("; ").also { notes.clear() }
+
+    private fun movieNote(r: MovieResult) =
+        "movie ${r.name} (${r.source}): ${r.verdict}, ${"%.1f".format(r.seconds)} s, ${"%.1f".format(r.changesPerSecond)} changes/s"
+
+    private fun release(acts: MutableList<Act>) {
+        if (ctrlHeld) {
+            acts.add(Act.Release(Key.CTRL))
+            ctrlHeld = false
+        }
+    }
+
+    private fun finishStep(acts: List<Act>, wait: Long): Step {
+        val all = ArrayList<Act>()
+        release(all)
+        all.addAll(acts)
+        if (acts.isNotEmpty()) {
+            judge.inputSent(now)
+            quietUntil = now + wait
+        }
+        return Step(stage, all, wait, takeNote())
+    }
+
+    private fun click(box: TextBox, why: String): Step {
+        note(why)
+        readResult = null
+        return finishStep(listOf(Act.Click(box.centerX, box.centerY)), 1500)
+    }
+
+    /** Null when this screen has been right clicked often enough: then the story's other tries are due. */
+    private fun rightClick(t: Thumb, why: String): Step? {
+        val last = rightClicked
+        if (last != null && ScreenAnalysis.similar(last, t, 0.02)) {
+            if (++rightClicks > 2) return null
+        } else {
+            rightClicked = t
+            rightClicks = 1
+        }
+        note(why)
+        readResult = null
+        return finishStep(listOf(Act.RightClick(0.5f, 0.5f)), 2000)
+    }
+
+    private fun leave(boxes: List<TextBox>, why: String): Step {
+        note(why)
+        readResult = null
+        val back = best(boxes, PlayerWords.BACK)
+        return finishStep(listOf(if (back != null) Act.Click(back.centerX, back.centerY) else Act.RightClick(0.5f, 0.5f)), 1500)
+    }
+
+    private fun skipMovie(signals: Signals): Step {
+        val still = signals.movie != null || judge.movingFor(now) > 500
+        val act = when {
+            movieSkip == 1 -> Act.Click(0.97f, 0.45f)
+            !still -> null
+            movieSkip == 2 -> Act.Tap(Key.ESCAPE)
+            movieSkip == 3 -> Act.Tap(Key.ENTER)
+            else -> null
+        }
+        if (act == null) {
+            movieSkip = 0
+            progressAt = now
+            return Step(stage, emptyList(), 300, takeNote())
+        }
+        movieSkip++
+        return finishStep(listOf(act), 900)
+    }
+
+    private fun dialog(text: String): List<Act> {
+        if (text != dialogText) {
+            dialogText = text
+            dialogTries = 0
+            note("dialog: ${text.take(120)}")
+        }
+        dialogTries++
+        val t = PlayerWords.normalize(text)
+        return when {
+            // Yes is the default button: move to No.
+            PlayerWords.says(t, PlayerWords.ASKS_EXIT) || PlayerWords.says(t, PlayerWords.ASKS_NO) ->
+                listOf(Act.Tap(Key.TAB), Act.Wait(200), Act.Tap(Key.ENTER))
+            dialogTries % 4 == 0 -> listOf(Act.Tap(Key.ESCAPE))
+            else -> listOf(Act.Tap(Key.ENTER))
+        }
+    }
+
+    // ---- stages ----
+
+    private fun waitForPicture(t: Thumb): Step {
+        if (now - startedAt > 15_000 && now - quietUntil > 5000) return finishStep(listOf(Act.Click(0.5f, 0.5f)), 2000)
+        return Step(stage, emptyList(), 300, takeNote())
+    }
+
+    private fun intro(t: Thumb): Step {
+        if (t.isBlank) {
+            if (now - blankSince > 8000) {
+                blankSince = now
+                return advanceIntro()
+            }
+            return Step(stage, emptyList(), 300, takeNote())
+        }
+        // A small window on the empty desktop is a question or a launcher: Enter takes its default button.
+        if (smallWindow(t) && calmFor > 1500 && now > quietUntil && dialogEnters < 3) {
+            dialogEnters++
+            note("small window, Enter")
+            return finishStep(listOf(Act.Tap(Key.ENTER)), 3000)
+        }
+        // A menu stands still or moves only a little.
+        if (calmFor < 1200 && now - quietUntil < 6000) return Step(stage, emptyList(), 250, takeNote())
+        val known = menuKey
+        if (known != null && ScreenAnalysis.similar(known, t, 0.15)) chooseEntry(t)?.let { return it }
+        val done = probeDone
+        if (engine.hover && (done == null || !ScreenAnalysis.similar(done, t, 0.15))) return startProbe(t, choicesOnly = false)
+        return advanceIntro()
+    }
+
+    /** Most of the picture is one colour and something small is on it. */
+    private fun smallWindow(t: Thumb): Boolean {
+        val corner = t.rgb[t.cols + 1]
+        var same = 0
+        var bright = 0
+        for (i in t.rgb.indices) if (t.rgb[i] == corner) same++ else if (t.luma[i] > 200) bright++
+        return same > t.rgb.size * 7 / 10 && same < t.rgb.size * 97 / 100 && bright > (t.rgb.size - same) / 3
+    }
+
+    private fun advanceIntro(): Step {
+        introClicks++
+        val act = when {
+            // Closes a load or settings screen that was opened by mistake.
+            introClicks % 6 == 5 -> Act.RightClick(0.5f, 0.5f)
+            introClicks % 4 == 0 -> Act.Tap(Key.ENTER)
+            else -> Act.Click(0.5f, 0.5f)
+        }
+        // Keys as a last resort on a menu the pointer does not light up.
+        if (introClicks % 18 == 0) {
+            note("no menu found, trying the keyboard")
+            return finishStep(listOf(Act.Tap(Key.DOWN), Act.Wait(300), Act.Tap(Key.ENTER)), 2500)
+        }
+        return finishStep(listOf(act), 1500)
+    }
+
+    private fun startGame(t: Thumb, x: Float, y: Float, why: String): Step {
+        note(why)
+        titleThumb = t
+        titleAt = now
+        titleChecking = true
+        val word = why.substringAfter(": ", "")
+        if (word.isNotEmpty() && clickedAt?.let { abs(it.first - x) < 0.02f && abs(it.second - y) < 0.02f } == true) deadWords.add(PlayerWords.normalize(word))
+        wordsBefore = wordsNow
+        clickedAt = x to y
+        readResult = null
+        probeDone = null
+        return finishStep(listOf(Act.Click(x, y)), 2500)
+    }
+
+    /** After a menu entry was clicked: did the title go away? */
+    private fun title(t: Thumb): Step {
+        val title = titleThumb ?: run {
+            stage = Stage.INTRO
+            return Step(stage, emptyList(), 300, takeNote())
+        }
+        // Another screen, or a box (name entry, question) over the menu that stays.
+        val other = !ScreenAnalysis.similar(title, t, 0.25)
+        if (other || now - titleAt > 4000 && calmFor > 800 && ScreenAnalysis.changed(title, t, 40) > 0.06) {
+            titleChecking = false
+            stage = Stage.STORY
+            note("into the game")
+            progressAt = now
+            sameSince = now
+            storyScreensAtStart = textScreens
+            ladder = 0
+            return Step(stage, emptyList(), 500, takeNote())
+        }
+        if (now - titleAt < 5000) return Step(stage, emptyList(), 300, takeNote())
+        submenu(t, readResult?.boxes.orEmpty())?.let { return it }
+        // The entry did nothing (or opened something small): try the next.
+        titleChecking = false
+        titleEntry++
+        chosenEntry?.let { failedEntries.add(it) }
+        // The word at the clicked place.
+        readResult?.boxes?.filter { b -> clickedAt?.let { abs(b.centerX - it.first) < 0.03f && abs(b.centerY - it.second) < 0.03f } == true }
+            ?.forEach { deadWords.add(PlayerWords.normalize(it.text)) }
+        note("menu entry did nothing")
+        stage = Stage.INTRO
+        probeDone = null
+        if (titleEntry % 3 == 2) return finishStep(listOf(Act.Tap(Key.DOWN), Act.Wait(300), Act.Tap(Key.ENTER)), 2500)
+        return Step(stage, emptyList(), 300, takeNote())
+    }
+
+    private fun backAtTitle(): Step? {
+        if (textScreens - storyScreensAtStart < 4) {
+            // We did not leave the title for real: the entry was not a new game.
+            titleEntry++
+            chosenEntry?.let { failedEntries.add(it) }
+            stage = Stage.INTRO
+            probeDone = null
+            return null
+        }
+        titleReturns++
+        note("back at the title after ${textScreens - storyScreensAtStart} screens")
+        stage = if (titleReturns >= 3) Stage.FINISHED else Stage.TITLE
+        if (stage == Stage.FINISHED) done = true
+        return null
+    }
+
+    private fun story(t: Thumb): Step {
+        val title = titleThumb
+        if (title != null && calmFor > 2000 && ScreenAnalysis.similar(title, t, 0.06)) {
+            if (textScreens - storyScreensAtStart >= 4) {
+                titleReturns++
+                note("back at the title")
+                if (titleReturns >= 3) done = true
+            }
+            titleEntry++
+            stage = Stage.INTRO
+            probeDone = null
+            return Step(stage, emptyList(), 300, takeNote())
+        }
+
+        val before = progressThumb
+        if (before == null || ScreenAnalysis.changed(before, t, 20) > 0.006) {
+            if (before != null && now - countedAt > 1000) {
+                textScreens++
+                countedAt = now
+            }
+            progressThumb = t
+            progressAt = now
+            ladder = 0
+            if (ctrlHeld && now - ctrlSince > 300) ctrlProgress++
+        }
+        // Progress that leads nowhere (an animated screen at a choice) counts as standing still.
+        val same = sameThumb
+        if (same == null || !ScreenAnalysis.similar(same, t, 0.10)) {
+            sameThumb = t
+            sameSince = now
+        }
+
+        toggleCheck?.let { old ->
+            toggleCheck = null
+            // The click or key opened a menu or hid the text window: take it back.
+            if (ScreenAnalysis.changed(old, t, 20) > 0.25) {
+                note("closed what opened")
+                return finishStep(listOf(if (toggleRight) Act.RightClick(0.5f, 0.5f) else Act.Tap(Key.ESCAPE)), 1500)
+            }
+        }
+
+        val stuck = now - progressAt > 2500 || now - sameSince > 45_000
+        if (!stuck) {
+            if (clickMode || !useCtrl) {
+                clickModeCount++
+                val act = if (clickModeCount % 5 == 0) Act.Tap(Key.ENTER, 60) else Act.Click(0.5f, 0.86f, 60)
+                // Ctrl may work after all, in another scene.
+                if (clickModeCount % 80 == 0) clickMode = false
+                judge.inputSent(now)
+                return Step(stage, listOf(act), 300, takeNote())
+            }
+            val acts = ArrayList<Act>()
+            if (engine.ctrl && useCtrl && !ctrlHeld && now >= quietUntil) {
+                acts.add(Act.Press(Key.CTRL))
+                ctrlHeld = true
+                ctrlSince = now
+                judge.inputSent(now)
+            } else if (ctrlHeld && now - ctrlSince > 12_000) {
+                // Some engines only notice a new press (after a scene change or a lost focus).
+                acts.add(Act.Release(Key.CTRL))
+                ctrlHeld = false
+            }
+            return Step(stage, acts, 300, takeNote())
+        }
+
+        if (now < quietUntil) return Step(stage, emptyList(), 200, takeNote())
+        if (ctrlHeld) {
+            val acts = ArrayList<Act>()
+            release(acts)
+            if (ladder == 0) ctrlFailures++
+            if (ctrlFailures >= 3 && ctrlProgress < ctrlFailures) clickMode = true
+            return Step(stage, acts, 200, takeNote())
+        }
+        if (now - sameSince > 45_000) sameSince = now
+        val s = ladder++ % 9
+        progressAt = now - 1000
+        fun act(vararg acts: Act, wait: Long = 1500): Step {
+            quietUntil = now + wait
+            judge.inputSent(now)
+            return Step(stage, acts.toList(), wait, takeNote())
+        }
+        return when (s) {
+            0 -> act(Act.Click(0.5f, 0.86f), wait = 900)
+            1 -> act(Act.Tap(Key.ENTER), wait = 900)
+            2 -> if (engine.hover) startProbe(t, choicesOnly = true) else act(Act.Click(0.5f, 0.4f))
+            3 -> act(Act.Click(0.5f, 0.5f))
+            4 -> {
+                toggleCheck = t
+                toggleRight = true
+                act(Act.RightClick(0.5f, 0.5f))
+            }
+            5 -> {
+                note("stuck, trying keys")
+                act(Act.Tap(Key.SPACE), Act.Wait(500), Act.Tap(Key.DOWN), Act.Wait(300), Act.Tap(Key.ENTER))
+            }
+            6 -> {
+                toggleCheck = t
+                toggleRight = false
+                act(Act.Tap(Key.ESCAPE))
+            }
+            7 -> {
+                probeDone = null
+                startProbe(t, choicesOnly = false)
+            }
+            else -> act(Act.Click(0.5f, 0.3f))
+        }
+    }
+
+    /** Takes a choice: the first one, another one when the same screen comes back. */
+    private fun choose(t: Thumb, at: List<Pair<Float, Float>>, what: String): Step {
+        var memory = choiceMemory.find { ScreenAnalysis.similar(it.key, t, 0.05) }
+        if (memory == null) {
+            memory = Choice(t, 0)
+            choiceMemory.add(memory)
+        }
+        val index = memory.next % at.size
+        memory.next++
+        choices++
+        ladder = 0
+        readResult = null
+        note("choice ${index + 1} of ${at.size}: $what")
+        return finishStep(listOf(Act.Click(at[index].first, at[index].second)), 1500)
+    }
+
+    // ---- hover probe ----
+
+    /** The first entry of the known menu that has not failed yet. */
+    private fun chooseEntry(t: Thumb): Step? {
+        // The last entry of a menu is nearly always "exit": not chosen without knowing what it says. That also counts
+        // for two entries: they are often what is left of a menu the probe has seen only a part of.
+        val allowed = if (menu.size >= 2) menu.dropLast(1) else menu
+        val index = allowed.indexOfFirst { a -> failedEntries.none { a.contains(it.first, it.second) } }
+        if (index < 0) return null
+        val entry = allowed[index]
+        chosenEntry = entry.centerX to entry.centerY
+        stage = Stage.TITLE
+        val where = menu.joinToString(" ") { "%.2f,%.2f".format(java.util.Locale.ROOT, it.centerX, it.centerY) }
+        return startGame(t, entry.centerX, entry.centerY, "menu with ${menu.size} entries ($where), chose ${index + 1}")
+    }
+
+    private fun startProbe(t: Thumb, choicesOnly: Boolean): Step {
+        // The same menu again: what was found before stays, the rest of the screen is searched.
+        val known = if (!choicesOnly && menuKey?.let { ScreenAnalysis.similar(it, t, 0.15) } == true) menu else emptyList()
+        val p = HoverProbe(choicesOnly, known)
+        probe = p
+        val acts = ArrayList<Act>()
+        release(acts)
+        acts.add(Act.Move(HoverProbe.PARK_X, HoverProbe.PARK_Y))
+        judge.inputSent(now)
+        return Step(stage, acts, 500, takeNote())
+    }
+
+    private fun probeStep(p: HoverProbe, t: Thumb): Step {
+        val acts = p.next(t)
+        if (acts != null) {
+            judge.inputSent(now)
+            return Step(stage, acts, HoverProbe.WAIT_MS, takeNote())
+        }
+        probe = null
+        progressAt = now - 1000
+        probeDone = if (p.aborted) null else t
+        val entries = p.entries()
+        if (p.aborted) return Step(stage, emptyList(), 300, takeNote())
+        if (p.choicesOnly) {
+            if (entries.size in 2..6) return choose(t, entries.map { it.centerX to it.centerY }, "${entries.size} buttons")
+            if (entries.size == 1) return finishStep(listOf(Act.Click(entries[0].centerX, entries[0].centerY)), 1200)
+            return Step(stage, emptyList(), 100, takeNote())
+        }
+        if (entries.isEmpty()) return advanceIntro()
+        menu = entries
+        menuKey = t
+        return chooseEntry(t) ?: advanceIntro()
+    }
+}

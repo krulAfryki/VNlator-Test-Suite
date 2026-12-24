@@ -1,0 +1,64 @@
+# All-ages only (VNDB age rating checked): Harmonica no Yoru, TRIanThology, the YU-RIS SDK sample, Ren'Py's "The
+# Question" (renpy_*), installer dialogs and our own test programs.
+# picture	kind	words the player needs (| separated)	other text that should be read (| separated). A word counts as found when its normalize() form is part of a read line's.
+artemis_title	title-vertical	はじめから|つづきから|オプション|おしまい	
+artemis_x_t0054-b	title-vertical	はじめから|つづきから|オプション|おしまい	
+artemis_x_t0062	title-vertical	はじめから|つづきから|オプション|おしまい	
+denchi	dialog		ソフト電池名称|ソフト電池を選択してください
+yuris_menu1	choice	β4機能紹介|各種フラグセット|タイトルへ戻る|終了する	E-mote機能紹介
+yuris_menu2	choice	演出機能|画像表示関連機能|サウンド機能|開発補助機能|戻る	基本的な命令のサンプル
+yuris_menu3	choice	β4機能紹介|各種フラグセット|タイトルへ戻る|終了する	E-mote機能紹介
+nsc_title	title-stylised	Start|Load|End	体験版
+jp_window	text		日本語テキスト ABC abc
+jp_window_big	text		日本語テキスト ABC abc
+jp_titled	text		日本語テキスト ABC abc
+notepad_ja	text-small		このたびは体験版をお選びいただき|操作方法
+is_prereq	dialog	インストール|キャンセル	Microsoft Visual C++
+is_prepare	dialog	キャンセル	インストールの準備をしています
+is_welcome	dialog	次へ|キャンセル	InstallShield
+is_license	dialog	戻る|次へ|キャンセル	使用許諾契約|同意します
+is_error	dialog	OK	登録に失敗しました
+neg_artemis	none		
+neg_nsc_art	none		
+neg_nsc_black	none		
+renpy_en_title	title	Start|Load|Preferences|About|Help|Quit	The Question
+renpy_ja_title	title	スタート|ロード|環境設定|バージョン情報|ヘルプ|終了	ザ・クエスチョン
+renpy_en_prefs	menu	Return|Window|Fullscreen	Text Speed|Auto-Forward Time|Music Volume|Sound Volume
+renpy_ja_prefs	menu	戻る|ウィンドウ|フルスクリーン	文字表示速度|オート待ち時間|音楽の音量|効果音の音量
+renpy_en_load	menu	Return	Page 1
+renpy_ja_load	menu	戻る	ページ 1
+renpy_en_about	menu	Return	Made with|Alessio
+renpy_ja_about	menu	戻る	バージョン情報|Alessio
+renpy_en_confirm_quit	dialog	Yes|No	Are you sure you want to quit
+renpy_ja_confirm_quit	dialog	はい|いいえ	終了しますか
+renpy_en_confirm_main	dialog	Yes|No	return to the main menu|unsaved progress
+renpy_ja_confirm_main	dialog	はい|いいえ	メインメニューに戻りますか|失われます
+renpy_en_history	text	Return	the lecture's over|Professor Eileen
+renpy_ja_history	text	戻る	講義が終ったことに|全然集中できなかった
+renpy_en_gamemenu	menu	Return|Save|Load|Main Menu	empty slot|Page 1
+renpy_ja_gamemenu	menu	戻る|セーブ|ロード|メインメニュー	ページ 1
+renpy_en_line1	text		Professor Eileen|concentrate on it
+renpy_ja_line1	text		エイリーン教授の授業は面白い
+renpy_en_line2	text		a lot of other thoughts|culminate in a question
+renpy_ja_line2	text		考え事で頭がいっぱいになった
+renpy_en_line4	text		I spot her right away
+renpy_ja_line4	text		大学から出ると、そこに彼女がいた
+renpy_en_line5	text		known Sylvie since we were kids
+renpy_ja_line5	text		彼女は素晴しい子だった
+renpy_en_line7	text		More than just talking
+renpy_ja_line7	text		もっと話したい
+renpy_en_line8	choice	To ask her right away|To ask her later	I decide
+renpy_ja_line8	choice	今すぐ彼女に聞いてみよう|あとで彼女に聞いてみよう	
+renpy_ja_line10	choice	今すぐ彼女に聞いてみよう|あとで彼女に聞いてみよう	
+renpy_en_after1	text		Good
+renpy_ja_after1	text		うん
+renpy_en_after4	text		Sylvie|Sure
+renpy_ja_after4	text		シルビー|もちろんよ
+renpy_en_after5	text		reach the meadows
+renpy_ja_after5	text		離れた原っぱに着いた
+renpy_en_after8	text		Umm
+renpy_ja_after8	text		えっと
+renpy_en_after12	text		artist for a visual novel
+renpy_ja_after12	text		イラストを担当しない
+renpy_en_line6	text		I want something more
+renpy_ja_line6	text		しかし最近僕は思う

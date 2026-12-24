@@ -1,0 +1,196 @@
+package com.vnlator.suite
+
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/*
+ * Picture analysis of the test mode. Everything works on a small grid of averaged colours (Thumb), so that a
+ * comparison costs next to nothing and does not depend on the size of the frames.
+ */
+
+/** A part of the picture, as fractions. */
+data class Area(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+    val centerX get() = (left + right) / 2
+    val centerY get() = (top + bottom) / 2
+    val width get() = right - left
+    val height get() = bottom - top
+    fun contains(x: Float, y: Float) = x >= left && x <= right && y >= top && y <= bottom
+}
+
+class Thumb(val cols: Int, val rows: Int, val rgb: IntArray) {
+    val luma = IntArray(rgb.size) { i ->
+        val p = rgb[i]
+        ((p shr 16 and 255) * 77 + (p shr 8 and 255) * 150 + (p and 255) * 29) shr 8
+    }
+    val mean: Double
+    val deviation: Double
+
+    init {
+        var sum = 0L
+        var squares = 0L
+        for (v in luma) {
+            sum += v
+            squares += (v * v).toLong()
+        }
+        mean = sum.toDouble() / luma.size
+        deviation = sqrt(max(0.0, squares.toDouble() / luma.size - mean * mean))
+    }
+
+    val isBlack get() = fraction { it < 24 } > 0.995
+    /** Nearly all of it: a game in a window keeps its frame and a bit of desktop around a black movie. */
+    val mostlyBlack get() = fraction { it < 24 } > 0.85
+    val mostlyWhite get() = fraction { it > 236 } > 0.85
+    val isWhite get() = fraction { it > 236 } > 0.995
+    /** Nothing to see: one colour all over. */
+    val isBlank get() = isBlack || isWhite || deviation < 3.0
+
+    private inline fun fraction(test: (Int) -> Boolean): Double {
+        var n = 0
+        for (v in luma) if (test(v)) n++
+        return n.toDouble() / luma.size
+    }
+
+    fun x(col: Int) = (col + 0.5f) / cols
+    fun y(row: Int) = (row + 0.5f) / rows
+
+    companion object {
+        const val COLS = 96
+        const val ROWS = 54
+
+        fun of(frame: Frame, cols: Int = COLS, rows: Int = ROWS): Thumb {
+            val out = IntArray(cols * rows)
+            val w = frame.width
+            val h = frame.height
+            for (row in 0 until rows) {
+                val y0 = row * h / rows
+                val y1 = max(y0 + 1, (row + 1) * h / rows)
+                for (col in 0 until cols) {
+                    val x0 = col * w / cols
+                    val x1 = max(x0 + 1, (col + 1) * w / cols)
+                    var r = 0
+                    var g = 0
+                    var b = 0
+                    var n = 0
+                    val stepX = max(1, (x1 - x0) / 4)
+                    val stepY = max(1, (y1 - y0) / 4)
+                    var y = y0
+                    while (y < y1 && y < h) {
+                        var x = x0
+                        while (x < x1 && x < w) {
+                            val p = frame.pixels[y * w + x]
+                            r += p shr 16 and 255
+                            g += p shr 8 and 255
+                            b += p and 255
+                            n++
+                            x += stepX
+                        }
+                        y += stepY
+                    }
+                    if (n > 0) out[row * cols + col] = (r / n shl 16) or (g / n shl 8) or (b / n)
+                }
+            }
+            return Thumb(cols, rows, out)
+        }
+    }
+}
+
+object ScreenAnalysis {
+    /** Largest difference of one colour channel of a cell. */
+    private fun delta(a: Int, b: Int) = max(
+        abs((a shr 16 and 255) - (b shr 16 and 255)),
+        max(abs((a shr 8 and 255) - (b shr 8 and 255)), abs((a and 255) - (b and 255)))
+    )
+
+    /** Which cells differ by more than [threshold]. */
+    fun changedCells(a: Thumb, b: Thumb, threshold: Int = 14): BooleanArray =
+        BooleanArray(a.rgb.size) { delta(a.rgb[it], b.rgb[it]) > threshold }
+
+    /** Fraction of cells (of [area], or of all) that differ by more than [threshold]. */
+    fun changed(a: Thumb, b: Thumb, threshold: Int = 14, area: Area? = null): Double {
+        if (a.cols != b.cols || a.rows != b.rows) return 1.0
+        var n = 0
+        var total = 0
+        for (row in 0 until a.rows) for (col in 0 until a.cols) {
+            if (area != null && !area.contains(a.x(col), a.y(row))) continue
+            total++
+            val i = row * a.cols + col
+            if (delta(a.rgb[i], b.rgb[i]) > threshold) n++
+        }
+        return if (total == 0) 0.0 else n.toDouble() / total
+    }
+
+    /** Mean difference of the brightness, 0..255: also sees slow fades. */
+    fun meanDifference(a: Thumb, b: Thumb): Double {
+        var sum = 0L
+        for (i in a.luma.indices) sum += abs(a.luma[i] - b.luma[i])
+        return sum.toDouble() / a.luma.size
+    }
+
+    /** The same screen, apart from small movement (petals, a blinking mark, a line of text). */
+    fun similar(a: Thumb, b: Thumb, limit: Double = 0.12) = changed(a, b, 24) <= limit
+
+    /**
+     * What moving the pointer to ([x], [y]) did: the area that changed around it between [before] and [after], or
+     * null when nothing that looks like a button lit up. Cells in [moving] (the picture moves there by itself) and
+     * the cells a mouse pointer drawn by the game covers are not counted.
+     */
+    fun hoverArea(before: Thumb, after: Thumb, x: Float, y: Float, moving: BooleanArray? = null,
+                  oldX: Float = -1f, oldY: Float = -1f): Area? {
+        val cols = before.cols
+        val rows = before.rows
+        val diff = changedCells(before, after, 12)
+        fun underPointer(cx: Float, cy: Float, px: Float, py: Float) =
+            px >= 0 && cx >= px - 0.015f && cx <= px + 0.04f && cy >= py - 0.025f && cy <= py + 0.075f
+        var total = 0
+        for (i in diff.indices) {
+            val cx = before.x(i % cols)
+            val cy = before.y(i / cols)
+            if (moving != null && moving[i] || underPointer(cx, cy, x, y) || underPointer(cx, cy, oldX, oldY)) diff[i] = false
+            if (diff[i]) total++
+        }
+        if (total < 4 || total > diff.size / 3) return null
+        // Connected changed cells (gaps of one cell allowed: letters) that start close to the pointer.
+        val seen = BooleanArray(diff.size)
+        val queue = ArrayDeque<Int>()
+        for (row in 0 until rows) for (col in 0 until cols) {
+            val i = row * cols + col
+            if (diff[i] && abs(before.x(col) - x) < 0.09f && abs(before.y(row) - y) < 0.07f) {
+                seen[i] = true
+                queue.add(i)
+            }
+        }
+        var n = 0
+        var left = cols
+        var right = -1
+        var top = rows
+        var bottom = -1
+        while (queue.isNotEmpty()) {
+            val i = queue.removeFirst()
+            val col = i % cols
+            val row = i / cols
+            n++
+            left = min(left, col)
+            right = max(right, col)
+            top = min(top, row)
+            bottom = max(bottom, row)
+            for (dr in -2..2) for (dc in -3..3) {
+                val c = col + dc
+                val r = row + dr
+                if (c < 0 || r < 0 || c >= cols || r >= rows) continue
+                val j = r * cols + c
+                if (diff[j] && !seen[j]) {
+                    seen[j] = true
+                    queue.add(j)
+                }
+            }
+        }
+        if (n < 4) return null
+        val area = Area(left.toFloat() / cols, top.toFloat() / rows, (right + 1f) / cols, (bottom + 1f) / rows)
+        // Much changed elsewhere too: the screen moved on, not a button.
+        if (n < total / 2 && total > 60) return null
+        if (area.width > 0.75f && area.height > 0.4f) return null
+        return area
+    }
+}

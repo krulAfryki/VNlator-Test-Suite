@@ -1,0 +1,25 @@
+// Plays the test movies one after the other in a child video window (krmovie, overlay mode).
+var w = new Window();
+w.setInnerSize(1280, 720);
+w.visible = true;
+var l = new Layer(w, null);
+l.setSize(1280, 720);
+l.fillRect(0, 0, 1280, 720, 0xff204060);
+var names = ["moving.mpg", "black.mpg", "still.mpg", "letter.mpg"];
+var index = 0;
+var video = null;
+var timer = new Timer(next, "");
+function next() {
+    if (video !== null) { video.stop(); video.close(); invalidate video; video = null; }
+    if (index >= names.count) { timer.enabled = false; return; }
+    video = new VideoOverlay(w);
+    video.mode = vomOverlay;
+    video.open(names[index]);
+    video.setBounds(0, 0, 1280, 720);
+    video.visible = true;
+    video.play();
+    timer.interval = names[index] == "still.mpg" ? 28000 : 17000;
+    index++;
+}
+timer.interval = 4000;
+timer.enabled = true;
