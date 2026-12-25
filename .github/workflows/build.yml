@@ -37,6 +37,15 @@ jobs:
           lab/fetch-ocr.sh models
           lab/fetch-ocr-jvm.sh
 
+      # Maven Central refuses GitHub's machines with 429 at times; Robolectric takes the files from here when they exist.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-${{ hashFiles('lab/fetch-robolectric.sh') }}
+
+      - name: Fetch the Android classes for the tests
+        run: lab/fetch-robolectric.sh
+
       - name: Test and build
         run: bash gradlew :suite:testDebugUnitTest :suite:assembleRelease
 
