@@ -18,6 +18,9 @@ data class PlayerOptions(
 /** A piece of text the player sees, as fractions of the picture; [chosen] after it was clicked. For the overlay. */
 data class SeenBox(val left: Float, val top: Float, val right: Float, val bottom: Float, val text: String, val chosen: Boolean = false)
 
+/** Words of age warnings, copyright lines and the like, which are not the story. */
+private val NOTICE = listOf("18", "COPYRIGHT", "RIGHTS RESERVED", "WARNING", "FICTI", "架空", "注意", "歳").map(PlayerWords::normalize)
+
 /**
  * Plays a visual novel without a person. It never closes the game, never uses Alt+F4, never chooses save, load,
  * delete or a web page. [step] is called from one thread; text is read on a thread of its own.
@@ -29,8 +32,6 @@ class AutoPlayer(
     private val ocrFrame: (() -> Frame?)? = null,
     ocrExecutor: Executor? = null
 ) : Player, AutoCloseable {
-
-    private val SLOT_NUMBER = PlayerWords.normalize("No.0")
 
     override var stage = Stage.STARTING
         private set
@@ -166,6 +167,20 @@ class AutoPlayer(
     private var dialogText: String? = null
     private var dialogTries = 0
 
+    /** A line of dialogue seen while the story was not expected, the clicks so far then, and how often it changed. */
+    private var talk: TextBox? = null
+    private var talkClicks = 0
+    private var talkChanges = 0
+
+    /**
+     * The story's own click or key, the one the screen last changed much after, how often that opened a save, load or
+     * settings screen, and the inputs that are left out for it.
+     */
+    private var lastInput: Act? = null
+    private var opener: Act? = null
+    private var strays = 0
+    private val avoided = ArrayList<Act>()
+
     init {
         for (part in options.learned.orEmpty().split(';')) {
             if (part == "skip=click") {
@@ -246,10 +261,12 @@ class AutoPlayer(
         check?.let { return checkStep(it, t) }
 
         probe?.let { p ->
-            // Words that arrive while probing are better than the probe.
+            // Words that arrive while probing are better than the probe; a screen that stays is read now and then.
+            if (!p.choicesOnly && (stage == Stage.INTRO || stage == Stage.TITLE) && reader != null && readFailures < 3 &&
+                now - readSince > 3000) text(t)
             val read = readResult
             if (!p.choicesOnly && read != null && (stage == Stage.INTRO || stage == Stage.TITLE) && ScreenAnalysis.similar(read.key, t, 0.1) &&
-                (best(read.boxes, PlayerWords.NEW_GAME) != null || best(read.boxes, PlayerWords.LAUNCH) != null)) {
+                (best(read.boxes, PlayerWords.NEW_GAME) != null || best(read.boxes, PlayerWords.LAUNCH) != null || textWindow(read.boxes))) {
                 probe = null
             } else if (stage == Stage.STORY && read != null && ScreenAnalysis.similar(read.key, t, 0.2) && choices(read.boxes, t).any { it.score >= ChoiceFinder.STRONG }) {
                 probe = null
@@ -318,6 +335,10 @@ class AutoPlayer(
         movieSkip = 0
         toggleCheck = null
         titleChecking = false
+        talk = null
+        talkChanges = 0
+        lastInput = null
+        opener = null
         retries = 0
         clickedAt = null
         clickedBox = null
@@ -363,6 +384,7 @@ class AutoPlayer(
             anchor = t
             changedAt = now
         }
+        if (thumb?.let { ScreenAnalysis.changed(it, t, 20) > 0.15 } == true) opener = lastInput
         blankSince = if (t.isBlank) (if (blankSince < 0) now else blankSince) else -1
         thumb = t
     }
@@ -399,7 +421,7 @@ class AutoPlayer(
         val stubborn = start && introClicks >= 2 && calmFor >= 600
         executor?.execute {
             try {
-                var boxes = reader!!.read(copy)
+                var boxes = reader!!.read(copy).flatMap(WordSplit::split)
                 if (start && needsCloserLook(boxes, stubborn)) boxes = closerLook(copy, boxes)
                 readResult = Read(t, boxes, asked)
             } catch (e: Exception) {
@@ -431,7 +453,7 @@ class AutoPlayer(
             val y0 = (frame.height * from).toInt()
             val y1 = (frame.height * to).toInt()
             val band = OcrImage.scale(frame, 0, y0, frame.width, y1, frame.width * 3 / 2, (y1 - y0) * 3 / 2)
-            for (b in reader!!.read(ScreenAnalysis.stretch(band))) {
+            for (b in reader!!.read(ScreenAnalysis.stretch(band)).flatMap(WordSplit::split)) {
                 val box = b.copy(top = from + b.top * (to - from), bottom = from + b.bottom * (to - from))
                 if (all.none { it.left < box.centerX && box.centerX < it.right && it.top < box.centerY && box.centerY < it.bottom }) all.add(box)
             }
@@ -462,10 +484,11 @@ class AutoPlayer(
         val all = boxes.joinToString("") { PlayerWords.normalize(it.text) }
         wordsNow = boxes.map { PlayerWords.normalize(it.text) }.toSet()
         submenu(t, boxes)?.let { return it }
+        val tools = textWindow(boxes)
         if (lostPlace) {
             // No menu of the start in sight and not the picture of the title: the person went on into the game.
             val menuSeen = menuWords(boxes) > 0 || best(boxes, PlayerWords.NEW_GAME) != null || best(boxes, PlayerWords.LAUNCH) != null
-            if (quickMenu(boxes) || !menuSeen && leftTitle(titleThumb, t)) intoStory("the story goes on") else lostPlace = false
+            if (tools || quickMenu(boxes) || !menuSeen && leftTitle(titleThumb, t)) intoStory("the story goes on") else lostPlace = false
         }
         val yes = best(boxes, PlayerWords.YES)
         val no = best(boxes, PlayerWords.NO)
@@ -482,14 +505,38 @@ class AutoPlayer(
         best(boxes, PlayerWords.AGREE)?.let { return click(it, "agreed: ${it.text}") }
 
         // Save and load screens: leave them, never pick a slot.
-        val slots = boxes.count { b -> PlayerWords.normalize(b.text).let { it.contains("NODATA") || it.contains("EMPTY") || it.startsWith(SLOT_NUMBER) || it.contains("データがありません") || it.contains("空き") } }
+        val grid = slotGrid(boxes)
         val heading = boxes.any { it.centerY < 0.2f && it.centerX < 0.5f && PlayerWords.matchAny(it.text, PlayerWords.SLOT_HEADING) == 2 }
-        if (slots >= 3 || heading) return leave(boxes, "save or load screen left")
+        if (grid || heading) {
+            strayScreen()
+            return leave(boxes, "save or load screen left", grid)
+        }
+        if (settingsScreen(boxes)) {
+            val back = best(boxes, PlayerWords.BACK)
+            if (back != null) {
+                strayScreen()
+                return click(back, "settings screen left")
+            }
+            rightClick(t, "settings screen left")?.let {
+                strayScreen()
+                return it
+            }
+        }
+
+        // Neither a title menu nor a launcher, but a story: blind clicks got there.
+        if ((stage == Stage.INTRO || stage == Stage.TITLE) && best(boxes, PlayerWords.NEW_GAME) == null) {
+            val told = talking(boxes)
+            if (tools || told) {
+                probe = null
+                intoStory(if (tools) "a text window: the story is on" else "the text goes on: the story is on")
+                return Step(stage, emptyList(), 300, takeNote())
+            }
+        }
 
         // A screen that says what it wants.
         if (PlayerWords.says(all, PlayerWords.ASKS_RIGHT_CLICK)) rightClick(t, "the screen asks for a right click")?.let { return it }
         // Save, log or "back to the title" entries: a menu inside the game, never a title menu. Close it.
-        if (stage != Stage.STARTING && boxes.count { PlayerWords.matchAny(it.text, PlayerWords.IN_GAME) == 2 } >= 2 && !quickMenu(boxes)) {
+        if (stage != Stage.STARTING && boxes.count { PlayerWords.matchAny(it.text, PlayerWords.IN_GAME) == 2 } >= 2 && !quickMenu(boxes) && !tools) {
             return rightClick(t, "menu of the game closed")
         }
 
@@ -497,7 +544,7 @@ class AutoPlayer(
         val menu = menuWords(boxes)
         // No title menu offers to save: these are the controls of the game.
         val saves = boxes.any { PlayerWords.matchAny(it.text, PlayerWords.IN_GAME) == 2 }
-        val isTitle = !saves && (menu >= 2 || newGame != null && menu >= 1)
+        val isTitle = !saves && !tools && (menu >= 2 || newGame != null && menu >= 1)
         if (isTitle && !quickMenu(boxes)) {
             // An entry that is not read is only guessed at the start, never at a title the story seemed to return to.
             val atStart = stage == Stage.STARTING || stage == Stage.INTRO
@@ -547,7 +594,7 @@ class AutoPlayer(
                 }
             }
             val back = best(boxes, PlayerWords.BACK)
-            if (menu >= 2 && back != null) return click(back, "menu closed")
+            if (menu >= 2 && back != null && !tools) return click(back, "menu closed")
             val decide = best(boxes, PlayerWords.OK)
             if (decide != null && PlayerWords.says(all, PlayerWords.ASKS_NAME)) return click(decide, "name accepted")
             val groups = choices(boxes, t)
@@ -569,6 +616,96 @@ class AutoPlayer(
             }
         }
         return null
+    }
+
+    /** The buttons of a text window: at least two of them low down or in a column at a side, and nothing that starts. */
+    private fun textWindow(boxes: List<TextBox>): Boolean {
+        if (best(boxes, PlayerWords.NEW_GAME) != null || settingsScreen(boxes)) return false
+        val found = boxes.filter { it.centerY > 0.6f && it.bottom - it.top < 0.07f || it.centerX < 0.2f || it.centerX > 0.8f }
+            .mapNotNull { box -> PlayerWords.TOOLS.firstOrNull { PlayerWords.match(box.text, it) == 2 } ?:
+                PlayerWords.TOOLS.firstOrNull { it.length >= 6 && PlayerWords.match(box.text, it) > 0 } }.toSet()
+        // "Save" and "close" are also in other places.
+        return found.size >= 2 && found.any { it != "CLOSE" && it != "SAVE" }
+    }
+
+    /**
+     * A line of dialogue low on the screen that twice gave way to another in the same place after a click. Notices and
+     * copyright lines change once at most.
+     */
+    private fun talking(boxes: List<TextBox>): Boolean {
+        val line = boxes.firstOrNull { b ->
+            val word = PlayerWords.normalize(b.text)
+            val text = b.text.trim()
+            b.centerY in 0.6f..0.95f && b.right - b.left > 0.25f && word.length >= 12 &&
+                (text.first() in "「『\"“" || text.last() in "。」』.?!？！…\"”") &&
+                NOTICE.none { word.contains(it) } && '©' !in text
+        } ?: return false
+        val before = talk
+        if (before == null || abs(before.centerY - line.centerY) > 0.05f) {
+            talk = line
+            talkClicks = introClicks
+            talkChanges = 0
+            return false
+        }
+        val old = PlayerWords.normalize(before.text)
+        val new = PlayerWords.normalize(line.text)
+        // The same line, or more of it being typed.
+        if (old.startsWith(new) || new.startsWith(old)) return false
+        if (introClicks > talkClicks) talkChanges++
+        talk = line
+        talkClicks = introClicks
+        return talkChanges >= 2
+    }
+
+    /** Slot labels, or one word written over and over in rows and columns. */
+    private fun slotGrid(boxes: List<TextBox>): Boolean {
+        if (boxes.count { PlayerWords.slotLabel(it.text) } >= 3) return true
+        // Beside a text window such words are decoration.
+        if (textWindow(boxes)) return false
+        fun spread(values: List<Float>) = values.maxOrNull()!! - values.minOrNull()!! > 0.08f
+        return boxes.filter { PlayerWords.normalize(it.text).length >= 2 }.groupBy { PlayerWords.normalize(it.text) }.values
+            .any { same -> same.size >= 3 && spread(same.map { it.centerX }) && spread(same.map { it.centerY }) }
+    }
+
+    private fun settingsScreen(boxes: List<TextBox>): Boolean {
+        val signs = boxes.map { PlayerWords.normalize(it.text) }.filter { t -> t.length <= 30 && PlayerWords.SETTINGS_SIGNS.any { t.contains(it) } }
+        // A title has its one "settings" entry beside "start", or beside "load" and "exit".
+        return signs.toSet().size >= 2 && best(boxes, PlayerWords.NEW_GAME) == null &&
+            (best(boxes, PlayerWords.LOAD) == null || best(boxes, PlayerWords.EXIT) == null)
+    }
+
+    /** A save, load or settings screen is up: the menu entry or the input that opened it is not used again. */
+    private fun strayScreen() {
+        // "Start" itself is never the load entry; a place or a symbol that was tried may be.
+        val guessed = clickedBox?.let { best(listOf(it), PlayerWords.NEW_GAME) == null } ?: true
+        val fromTitle = titleChecking || stage == Stage.STORY && textScreens == storyScreensAtStart && titleAt >= 0 && now - titleAt < 10_000
+        if (fromTitle && guessed) {
+            titleChecking = false
+            titleEntry++
+            chosenEntry?.let { failedEntries.add(it) }
+            clickedBox?.let { box -> repeat(2) { deadWords.add(PlayerWords.normalize(box.text)) } }
+            stage = Stage.INTRO
+            probeDone = null
+        } else if (stage == Stage.STORY && ++strays >= 2) {
+            val input = opener ?: lastInput ?: return
+            if (avoided.none { sameInput(it, input) }) {
+                avoided.add(input)
+                note("leaving out the input that opens that screen")
+            }
+        }
+    }
+
+    private fun sameInput(a: Act, b: Act) = when {
+        a is Act.Click && b is Act.Click -> abs(a.x - b.x) < 0.05f && abs(a.y - b.y) < 0.05f
+        a is Act.Tap && b is Act.Tap -> a.key == b.key
+        else -> a == b
+    }
+
+    /** [act], or another way to go on when that one opens a screen of the game's own. */
+    private fun safe(act: Act): Act {
+        if (avoided.none { sameInput(it, act) }) return act
+        return listOf(Act.Tap(Key.ENTER, 60), Act.Click(0.5f, 0.35f, 60), Act.Click(0.3f, 0.6f, 60))
+            .firstOrNull { other -> avoided.none { sameInput(it, other) } } ?: Act.Wait(100)
     }
 
     /** "Start" that opens "Episode 1 / Load" next to it: the new entry is taken. */
@@ -649,8 +786,13 @@ class AutoPlayer(
         val first = ordered[0]
         fun free(x: Float, y: Float) = x in 0.02f..0.98f && y in 0.02f..0.98f &&
             failedEntries.none { abs(it.first - x) < 0.03f && abs(it.second - y) < 0.03f }
+        // A load entry read with one wrong character is still a load entry.
+        fun nearLoad(text: String): Boolean {
+            val t = PlayerWords.normalize(text)
+            return t.length >= 2 && PlayerWords.LOAD.any { w -> w.length == t.length && w.any { it.code >= 128 } && w.indices.count { w[it] != t[it] } == 1 }
+        }
         val unread = boxes.filter {
-            it !in known && (if (sideways) row(first, it) else column(first, it)) && place(it) < place(first) &&
+            it !in known && !nearLoad(it.text) && !PlayerWords.slotLabel(it.text) && (if (sideways) row(first, it) else column(first, it)) && place(it) < place(first) &&
                 PlayerWords.normalize(it.text).length <= 12 && free(it.centerX, it.centerY)
         }
         unread.minByOrNull { place(it) }?.let { return it.centerX to it.centerY }
@@ -665,7 +807,7 @@ class AutoPlayer(
         choices(boxes, null).firstOrNull { it.score >= ChoiceFinder.STRONG }?.boxes.orEmpty()
 
     private fun choices(boxes: List<TextBox>, t: Thumb?): List<ChoiceGroup> =
-        finder.find(boxes, t, single = now - progressAt > 2500).filterNot { it.key in deadChoices }
+        if (settingsScreen(boxes) || slotGrid(boxes)) emptyList() else finder.find(boxes, t, single = now - progressAt > 2500).filterNot { it.key in deadChoices }
 
     private fun chooseGroup(t: Thumb, group: ChoiceGroup): Step {
         answered = group
@@ -762,10 +904,11 @@ class AutoPlayer(
         return finishStep(listOf(Act.RightClick(0.5f, 0.5f)), 2000)
     }
 
-    private fun leave(boxes: List<TextBox>, why: String): Step {
+    private fun leave(boxes: List<TextBox>, why: String, slots: Boolean): Step {
         note(why)
         era++
-        val back = best(boxes, PlayerWords.BACK)
+        // "Exit" closes a screen of slots; elsewhere it may close the game.
+        val back = best(boxes, PlayerWords.BACK) ?: if (slots) best(boxes, PlayerWords.EXIT) else null
         return finishStep(listOf(if (back != null) Act.Click(back.centerX, back.centerY) else Act.RightClick(0.5f, 0.5f)), 1500)
     }
 
@@ -856,6 +999,8 @@ class AutoPlayer(
 
     private fun advanceIntro(): Step {
         introClicks++
+        // A line of dialogue is on the screen: read what the click brings.
+        if (talk != null) era++
         val act = when {
             // Closes a load or settings screen that was opened by mistake.
             introClicks % 6 == 5 -> Act.RightClick(0.5f, 0.5f)
@@ -1080,7 +1225,9 @@ class AutoPlayer(
         fun act(vararg acts: Act, wait: Long = 1500): Step {
             quietUntil = now + wait
             judge.inputSent(now)
-            return Step(stage, acts.toList(), wait, takeNote())
+            val safe = acts.map { if (it is Act.Click || it is Act.Tap) safe(it) else it }
+            lastInput = safe.lastOrNull { it !is Act.Wait }
+            return Step(stage, safe, wait, takeNote())
         }
         return when (s) {
             0 -> act(Act.Click(0.5f, textY()), wait = 900)
@@ -1118,7 +1265,8 @@ class AutoPlayer(
         clickModeCount++
         if (clickOpen && ++clicksUnanswered >= 2) clickEvery = (clickEvery + 100).coerceAtMost(700)
         clickOpen = true
-        val act = if (clickModeCount % 5 == 0) Act.Tap(Key.ENTER, 60) else Act.Click(0.5f, textY(), 60)
+        val act = safe(if (clickModeCount % 5 == 0) Act.Tap(Key.ENTER, 60) else Act.Click(0.5f, textY(), 60))
+        lastInput = act
         // Ctrl may work after all, in another scene: one more try.
         if (useCtrl && clickModeCount % 80 == 0) {
             clickMode = false
@@ -1198,7 +1346,11 @@ class AutoPlayer(
         if (p.aborted) return Step(stage, emptyList(), 300, takeNote())
         if (p.choicesOnly) {
             if (entries.size in 2..6) return choose(t, entries.map { it.centerX to it.centerY }, "${entries.size} buttons")
-            if (entries.size == 1) return finishStep(listOf(Act.Click(entries[0].centerX, entries[0].centerY)), 1200)
+            if (entries.size == 1) {
+                val act = safe(Act.Click(entries[0].centerX, entries[0].centerY))
+                lastInput = act
+                return finishStep(listOf(act), 1200)
+            }
             return Step(stage, emptyList(), 100, takeNote())
         }
         if (entries.isEmpty()) return advanceIntro()

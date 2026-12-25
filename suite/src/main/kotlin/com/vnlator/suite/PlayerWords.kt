@@ -71,6 +71,24 @@ object PlayerWords {
     val IN_GAME = list("SAVE", "セーブ", "QUICK SAVE", "Q.SAVE", "BACK LOG", "BACKLOG", "バックログ", "TITLE BACK", "タイトルに戻る", "タイトルへ戻る", "保存进度",
         "保存", "履歴", "早送", "早送り")
 
+    /** Buttons of a text window: two of them say that a story is on the screen. */
+    val TOOLS = list("SKIP", "スキップ", "AUTO", "オート", "LOG", "BACK LOG", "バックログ", "Q.SAVE", "QUICK SAVE", "Q.LOAD", "QUICK LOAD",
+        "SAVE", "セーブ", "BACKWARD", "FORWARD", "HIDE", "HISTORY", "VOICE", "早送", "早送り", "履歴", "CLOSE")
+
+    /** Words of a settings screen, anywhere in a line. */
+    val SETTINGS_SIGNS = list("SETTING", "TEXT SPEED", "MESSAGE SPEED", "VOLUME", "SCREEN MODE", "FULL SCREEN", "FULLSCREEN",
+        "AUTO MODE", "TEXT COLOR", "設定", "音量", "文字速度", "メッセージ速度", "画面モード", "フルスクリーン")
+
+    private val SLOT_NUMBER = normalize("No.0")
+    private val NUMBERED = Regex("^\\s*No\\s*\\.\\s*\\d{1,3}\\s*$", RegexOption.IGNORE_CASE)
+
+    /** The label of a slot on a save or load screen. */
+    fun slotLabel(text: String): Boolean {
+        val t = normalize(text)
+        return t == "NONE" || t.startsWith(SLOT_NUMBER) || NUMBERED.matches(text) || t.length >= 2 && t.all { it == 'ー' } ||
+            t.length <= 24 && (t.contains("NODATA") || t.contains("EMPTY") || t.contains("データがありません") || t.contains("空き"))
+    }
+
     val ASKS_NAME = list("名前", "NAME", "NOME", "姓名", "名字", "이름")
 
     /** Questions that must be answered with no. */

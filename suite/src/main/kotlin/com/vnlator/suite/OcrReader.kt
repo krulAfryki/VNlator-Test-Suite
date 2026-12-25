@@ -126,11 +126,13 @@ class OcrReader(
             var read = recognize(nets, frame, x0, y0, x1, y1)
             // Somewhat taller than wide and hardly anything in it: perhaps a short column with small print beside it.
             val tall = (y1 - y0).toFloat() / (x1 - x0)
-            if (tall > TALL && tall < SENTENCE || tall > UPRIGHT && tall <= TALL && read.first.length < 2) read = downwards(nets, frame, x0, y0, x1, y1, read)
+            if (tall > TALL && tall < SENTENCE || tall > UPRIGHT && tall <= TALL && read.text.length < 2) read = downwards(nets, frame, x0, y0, x1, y1, read)
             val (text, score) = read
             if (text.isEmpty() || score < options.minScore) continue
-            lines.add(TextBox(text, x0.toFloat() / frame.width, y0.toFloat() / frame.height,
-                x1.toFloat() / frame.width, y1.toFloat() / frame.height, score))
+            val line = TextBox(text, x0.toFloat() / frame.width, y0.toFloat() / frame.height,
+                x1.toFloat() / frame.width, y1.toFloat() / frame.height, score)
+            line.at = read.at?.let { at -> FloatArray(at.size) { (x0 + at[it] * (x1 - x0)) / frame.width } }
+            lines.add(line)
         }
         return joinColumns(lines, frame.width, frame.height)
     }
@@ -139,7 +141,7 @@ class OcrReader(
      * A tall box: upright characters one below the other (Japanese and Chinese menus) or a line lying on its side.
      * Every way of reading it is tried; the surest answer wins.
      */
-    private fun downwards(nets: Loaded, frame: Frame, x0: Int, y0: Int, x1: Int, y1: Int, plain: Pair<String, Float>): Pair<String, Float> {
+    private fun downwards(nets: Loaded, frame: Frame, x0: Int, y0: Int, x1: Int, y1: Int, plain: Line): Line {
         fun unstacked(): List<() -> Frame> = intArrayOf(x1, x1 - (x1 - x0) / 4).flatMap { right ->
             val n = ((y1 - y0).toFloat() / (right - x0)).roundToInt().coerceIn(2, 12)
             listOf(n, n + 1).map { count -> { OcrImage.unstack(frame, x0, y0, right, y1, count) } }
@@ -148,12 +150,13 @@ class OcrReader(
         // A long thin box is more likely a line on its side.
         val views = if (y1 - y0 > 3 * (x1 - x0)) turned + unstacked() else unstacked() + turned
         var best = plain
-        fun worth(r: Pair<String, Float>) = if (r.first.length >= 2) r.second else r.second * 0.6f
+        fun worth(r: Line) = if (r.text.length >= 2) r.score else r.score * 0.6f
         for (view in views) {
             // Sure enough: the other ways are not worth their time.
             if (worth(best) >= SURE) break
             val line = view()
-            val r = recognize(nets, line, 0, 0, line.width, line.height)
+            // Its character positions are not those of the box.
+            val r = recognize(nets, line, 0, 0, line.width, line.height).copy(at = null)
             if (worth(r) > worth(best)) best = r
         }
         return best
@@ -179,17 +182,24 @@ class OcrReader(
         return out
     }
 
-    private fun recognize(nets: Loaded, frame: Frame, x0: Int, y0: Int, x1: Int, y1: Int): Pair<String, Float> {
+    /** What was read in a box; [at]: the centre of each character, as fractions of the box's width. */
+    private data class Line(val text: String, val score: Float, val at: FloatArray?)
+
+    private fun recognize(nets: Loaded, frame: Frame, x0: Int, y0: Int, x1: Int, y1: Int): Line {
         val w = ((x1 - x0) * HEIGHT.toFloat() / (y1 - y0)).roundToInt().coerceIn(8, MAX_WIDTH)
         val line = OcrImage.scale(frame, x0, y0, x1, y1, w, HEIGHT)
         val width = max(w, MIN_WIDTH)
         val out = nets.recognizer.run(OcrImage.planes(line, width, HEIGHT, HALF, HALF), HEIGHT, width)
-        return decode(out.data, out.shape[1].toInt(), out.shape[2].toInt(), nets.characters)
+        val steps = out.shape[1].toInt()
+        val read = decode(out.data, steps, out.shape[2].toInt(), nets.characters)
+        // The steps cover the padded line from left to right.
+        return read.copy(at = read.at?.let { at -> FloatArray(at.size) { ((at[it] + 0.5f) / steps * width / w).coerceIn(0f, 1f) } })
     }
 
     /** CTC: the best class of each step, repeats and blanks removed. The score is the mean of the kept steps. */
-    private fun decode(data: FloatArray, steps: Int, classes: Int, characters: List<String>): Pair<String, Float> {
+    private fun decode(data: FloatArray, steps: Int, classes: Int, characters: List<String>): Line {
         val text = StringBuilder()
+        val at = ArrayList<Int>()
         var sum = 0f
         var count = 0
         var last = 0
@@ -205,12 +215,16 @@ class OcrReader(
             }
             if (best != 0 && best != last && best < characters.size) {
                 text.append(characters[best])
+                repeat(characters[best].length) { at.add(step) }
                 sum += value
                 count++
             }
             last = best
         }
-        return text.toString().trim() to if (count == 0) 0f else sum / count
+        val raw = text.toString()
+        val trimmed = raw.trim()
+        val from = raw.length - raw.trimStart().length
+        return Line(trimmed, if (count == 0) 0f else sum / count, FloatArray(trimmed.length) { at[from + it].toFloat() })
     }
 
     /** A picture of one colour (black, white, a fade) has no text worth a second look. */

@@ -26,6 +26,13 @@ class OcrReaderTest {
             }
             val first = lines.first { OcrReader.normalize("はじめから") in OcrReader.normalize(it.text) }
             assertTrue("$first", first.centerX in 0.3f..0.65f && first.centerY in 0.2f..0.4f)
+            // Every character has its place, left to right inside the box.
+            for (line in lines) {
+                val at = line.at!!
+                assertEquals(line.text.length, at.size)
+                assertTrue("$line ${at.toList()}", at.toList().zipWithNext().all { (a, b) -> a <= b })
+                assertTrue("$line ${at.toList()}", at.first() >= line.left && at.last() <= line.right)
+            }
             assertEquals(emptyList<TextBox>(), reader.read(Frame(640, 360, IntArray(640 * 360))))
         }
     }

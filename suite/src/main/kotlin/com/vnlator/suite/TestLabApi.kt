@@ -25,6 +25,8 @@ sealed interface Act {
 data class TextBox(val text: String, val left: Float, val top: Float, val right: Float, val bottom: Float, val score: Float) {
     val centerX get() = (left + right) / 2
     val centerY get() = (top + bottom) / 2
+    /** Where each character of [text] is (x in the picture); null when the reader does not say. */
+    var at: FloatArray? = null
 }
 
 /** Reads text from a picture; slow (hundreds of ms), never called on the UI thread. */

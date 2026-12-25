@@ -60,10 +60,13 @@ class ChoiceFinder {
 
     /** The groups of this reading, best first. [single] also takes a lone button, for a story that stands still. */
     fun find(boxes: List<TextBox>, thumb: Thumb?, single: Boolean = false): List<ChoiceGroup> {
+        // The same word twice or more is lettering or a grid of slots, not an option.
+        val repeated = boxes.groupingBy { PlayerWords.normalize(it.text) }.eachCount().filterValues { it > 1 }.keys
         val options = boxes.filter {
             val word = PlayerWords.normalize(it.text)
             it.centerY in 0.07f..0.93f && it.right - it.left < 0.85f && word.length <= 48 && word.any(Char::isLetter) &&
-                (word.length >= 2 || !latin(it.text)) && !button(it.text) && !isArt(it)
+                (word.length >= 2 || !latin(it.text)) && !button(it.text) && !isArt(it) &&
+                word !in repeated && !PlayerWords.slotLabel(it.text)
         }.sortedBy { it.centerY }
         val groups = LinkedHashMap<String, ChoiceGroup>()
         fun add(found: List<TextBox>, row: Boolean) {
@@ -139,6 +142,6 @@ class ChoiceFinder {
         const val STRONG = 5
         const val WEAK = 3
         private val BUTTONS = (PlayerWords.SKIP + PlayerWords.IN_GAME + PlayerWords.CONFIG + PlayerWords.LOAD +
-            listOf("AUTO", "オート", "LOG", "QSAVE", "QLOAD", "MENU", "HIDE", "VOICE").map(PlayerWords::normalize)).distinct()
+            listOf("AUTO", "オート", "LOG", "QSAVE", "QLOAD", "MENU", "HIDE", "VOICE", "BACKWARD", "FORWARD").map(PlayerWords::normalize)).distinct()
     }
 }
