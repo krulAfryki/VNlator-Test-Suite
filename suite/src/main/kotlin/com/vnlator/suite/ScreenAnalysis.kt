@@ -96,7 +96,38 @@ class Thumb(val cols: Int, val rows: Int, val rgb: IntArray) {
     }
 }
 
+/**
+ * Whether the picture is another one than the last that counted. The mouse pointer is part of the picture: what
+ * changes where it is or was does not count, nor does anything as small as a blinking mark. No Android code.
+ */
+class StillPicture {
+    private var last: Thumb? = null
+    private var pointerThen: Pair<Float, Float>? = null
+
+    fun changed(t: Thumb, pointer: Pair<Float, Float>?): Boolean {
+        val old = last
+        val oldPointer = pointerThen
+        if (old != null && old.cols == t.cols && old.rows == t.rows) {
+            val diff = ScreenAnalysis.changedCells(old, t, 20)
+            var n = 0
+            for (i in diff.indices) {
+                val x = t.x(i % t.cols)
+                val y = t.y(i / t.cols)
+                if (diff[i] && !ScreenAnalysis.underPointer(x, y, pointer) && !ScreenAnalysis.underPointer(x, y, oldPointer)) n++
+            }
+            if (n <= 6) return false
+        }
+        last = t
+        pointerThen = pointer
+        return true
+    }
+}
+
 object ScreenAnalysis {
+    /** Whether a mouse pointer at [at] may cover the point ([x], [y]). */
+    fun underPointer(x: Float, y: Float, at: Pair<Float, Float>?): Boolean = at != null && at.first >= 0 &&
+        x >= at.first - 0.015f && x <= at.first + 0.04f && y >= at.second - 0.025f && y <= at.second + 0.075f
+
     /** Largest difference of one colour channel of a cell. */
     private fun delta(a: Int, b: Int) = max(
         abs((a shr 16 and 255) - (b shr 16 and 255)),
@@ -220,13 +251,11 @@ object ScreenAnalysis {
         val cols = before.cols
         val rows = before.rows
         val diff = changedCells(before, after, 12)
-        fun underPointer(cx: Float, cy: Float, px: Float, py: Float) =
-            px >= 0 && cx >= px - 0.015f && cx <= px + 0.04f && cy >= py - 0.025f && cy <= py + 0.075f
         var total = 0
         for (i in diff.indices) {
             val cx = before.x(i % cols)
             val cy = before.y(i / cols)
-            if (moving != null && moving[i] || underPointer(cx, cy, x, y) || underPointer(cx, cy, oldX, oldY)) diff[i] = false
+            if (moving != null && moving[i] || underPointer(cx, cy, x to y) || underPointer(cx, cy, oldX to oldY)) diff[i] = false
             if (diff[i]) total++
         }
         if (total < 4 || total > diff.size / 3) return null

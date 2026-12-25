@@ -53,10 +53,9 @@ class AutoPlayer(
     val movies: List<MovieResult> get() = judge.results
     /** A movie is being judged: not the moment to end the game. */
     val judging: Boolean get() = judge.running
+    /** The name of the movie being judged that only the picture shows, or null. */
+    val pictureMovie: String? get() = judge.pictureMovie
     private val animations = HashSet<String>()
-    /** Samples in a row in which most of the picture changed. */
-    private var sweeping = 0
-    private var sweepThumb: Thumb? = null
 
     /** What worked in this game, for [PlayerOptions.learned] of its next start. */
     val learned: String
@@ -223,6 +222,8 @@ class AutoPlayer(
 
         signals.movie?.let { if (it.source == "animation" && animations.add(it.name)) note("looping animation: ${it.name}") }
         if (signals.movie != null && !judge.running) movieCutByCtrl = ctrlHeld
+        // A key that is held is input all the time.
+        if (ctrlHeld) judge.inputSent(now)
         val verdict = judge.observe(t, signals, stage)
         if (verdict != null) {
             note(movieNote(verdict))
@@ -238,14 +239,7 @@ class AutoPlayer(
             // Skip it. A click in a free corner, not where a menu may be.
             movieSkip = 1
         }
-        if (judge.running) {
-            doing = "watching a movie"
-            val acts = ArrayList<Act>()
-            release(acts)
-            probe = null
-            progressAt = now
-            return Step(stage, acts, 100, takeNote())
-        }
+        if (judge.running) return handsOff("watching a movie", 100)
         if (done) {
             doing = "done with this game"
             val acts = ArrayList<Act>()
@@ -257,6 +251,9 @@ class AutoPlayer(
 
         if (signals.dialog != null) return finishStep(dialog(signals.dialog), 1200)
         dialogText = null
+
+        // Something keeps moving by itself: hands off until it is clear whether this is a movie.
+        if (judge.looking(now)) return handsOff("looking whether this is a movie", 150)
 
         check?.let { return checkStep(it, t) }
 
@@ -274,14 +271,6 @@ class AutoPlayer(
         }
 
         if (now < quietUntil) return Step(stage, emptyList(), (quietUntil - now).coerceAtMost(300), takeNote())
-
-        // Something big keeps moving: hands off until it is clear whether this is a movie.
-        val moving = judge.movingFor(now)
-        if (moving in 1..6000 && (stage != Stage.STORY || moving > 1500)) {
-            val acts = ArrayList<Act>()
-            release(acts)
-            return Step(stage, acts, 150, takeNote())
-        }
 
         if (reader != null && readFailures < 3) {
             val boxes = text(t)
@@ -305,6 +294,7 @@ class AutoPlayer(
             Stage.STORY -> "reading through the story"
             Stage.FINISHED -> "done with this game"
         }
+        if (judge.playing(now)) doing = "a movie is still running"
         return when (stage) {
             Stage.STARTING -> waitForPicture(t)
             Stage.INTRO -> intro(t)
@@ -312,6 +302,24 @@ class AutoPlayer(
             Stage.STORY -> story(t)
             Stage.FINISHED -> Step(stage, emptyList(), 1000, takeNote())
         }
+    }
+
+    /** A movie, or what may be one: no input, and nothing of earlier screens stays on the display. */
+    private fun handsOff(what: String, wait: Long): Step {
+        doing = what
+        val acts = ArrayList<Act>()
+        // Letting go counts as input: what moved because of the key stops now.
+        if (ctrlHeld) judge.inputSent(now)
+        release(acts)
+        ctrlStalled = false
+        clickOpen = false
+        probe = null
+        check = null
+        lastBoxes = emptyList()
+        era++
+        progressAt = now
+        sameSince = now
+        return Step(stage, acts, wait, takeNote())
     }
 
     /**
@@ -913,7 +921,7 @@ class AutoPlayer(
     }
 
     private fun skipMovie(signals: Signals): Step {
-        val still = signals.movie != null && signals.movie.source != "animation" || judge.movingFor(now) > 500
+        val still = signals.movie != null && signals.movie.source != "animation" || judge.playing(now)
         val act = when {
             movieSkip == 1 -> Act.Click(0.97f, 0.45f)
             !still -> null
@@ -1133,18 +1141,6 @@ class AutoPlayer(
             stage = Stage.INTRO
             probeDone = null
             return Step(stage, emptyList(), 300, takeNote())
-        }
-
-        // Sample after sample the whole picture changes: maybe a movie of the engine's own. Hands off long enough to see.
-        sweeping = if (sweepThumb?.let { ScreenAnalysis.changed(it, t, 10) > 0.3 } == true) sweeping + 1 else 0
-        sweepThumb = t
-        if (sweeping >= 3) {
-            sweeping = 0
-            val acts = ArrayList<Act>()
-            release(acts)
-            quietUntil = now + 3600
-            progressAt = quietUntil
-            return Step(stage, acts, 150, takeNote())
         }
 
         val before = progressThumb

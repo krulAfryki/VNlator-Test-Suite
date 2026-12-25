@@ -32,12 +32,13 @@ branch). The app implements `SuiteHost`, `HostGame`, `RunningGame`; the suite `T
 | `SessionHud`, `ManualControl` | diagnostic display (what the reader saw, aim, pointer, hang signs) and the user's hand on the mouse; every touch goes to `SessionHud.handleTouch` first |
 | `RunController`, `TestRun`, `RunStore` | the run on disk (the app restarts after every game), settings and saves |
 | `AutoPlayer`, `Choices`, `HoverProbe`, `PlayerWords`, `WordSplit`, `ScreenAnalysis`, `EngineSkip` | playing without a person (no Android code); choices, skipping (Ctrl, else clicking), a story recognised from its words, save, load and settings screens left |
-| `EndRules`, `HangWatch`, `CrashFacts` | when a start is over: crash lines of Wine, winedbg, error boxes, a picture that stands |
-| `MovieJudge`, `MovieLog`, `OpenMovies`, `MovieReads`, `GameSignals` | movies (Wine's log, open or just read files of engines with their own player, the picture), message boxes, CPU and threads |
+| `EndRules`, `HangWatch`, `CrashFacts` | when a start is over: crash lines of Wine, winedbg, error boxes, deadlocks, a picture that stands (`StillPicture` leaves the mouse pointer out) |
+| `MovieJudge`, `MoviePicture`, `MovieLog`, `OpenMovies`, `MovieReads`, `GameSignals` | movies (Wine's log, open or just read files of engines with their own player, else the picture alone), message boxes, CPU and threads, frame rate |
 | `Ocr*` | text reader (lab/ocr.md) |
 | `TestReport`, `ReportZip`, `Status`, `Json` | the report |
 
 `lab/` runs the player against real games on Linux (needs the app repository's `tools/vnlab`, see `lab/play.sh`).
+`RealMovieTest` (skipped without `VN_MOVIES`/`VN_STILLS`) plays real movie files and screenshots to the player.
 Dark or locked screen, pause and "play myself" stop all clocks; after "play myself"
 `AutoPlayer.reset()` looks at the screen afresh.
 

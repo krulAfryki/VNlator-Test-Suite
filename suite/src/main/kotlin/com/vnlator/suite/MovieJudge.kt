@@ -2,8 +2,9 @@ package com.vnlator.suite
 
 /**
  * Says whether a movie really plays, from the pictures taken while it runs. A movie is known from [Signals.movie]
- * (Wine or an open file) or, without one, from the picture: most of the screen moving for a long time while no
- * input was sent. Feed every frame; [running] is true while a movie is being judged and must not be disturbed.
+ * (Wine or an open file) or, without one, from the picture ([MoviePicture]): the game's picture moving on and on
+ * while no input is sent. Feed every frame; hands off while [running] (a movie is being judged) or [looking] (maybe
+ * one begins).
  */
 class MovieJudge {
     private class Sample(val t: Long, val thumb: Thumb)
@@ -31,12 +32,11 @@ class MovieJudge {
     private var watch: Watch? = null
     private val judged = HashSet<String>()
 
-    /** Picture movement, for movies no signal tells about. */
-    private var previous: Sample? = null
-    private var motionSince = -1L
-    private var lastBigMotion = -1L
-    private var lastInput = -100_000L
+    private val picture = MoviePicture()
     private var pictureMovies = 0
+    /** When a movie that only the picture showed was last gone: what moves right after it is still the same one. */
+    private var pictureGoneAt = -100_000L
+    private var signalled = false
 
     val results = ArrayList<MovieResult>()
 
@@ -46,29 +46,25 @@ class MovieJudge {
     /** Source of the movie that is being watched, or null. */
     val watching: String? get() = watch?.takeIf { !it.decided }?.let { "${it.source} ${it.name}" }
 
-    /** The screen has been moving for this long (0 when it does not). */
-    fun movingFor(now: Long) = if (motionSince >= 0 && now - lastBigMotion < 800) now - motionSince else 0L
+    /** Source of the movie that is being watched is the picture: its name, or null. */
+    val pictureMovie: String? get() = watch?.takeIf { !it.decided && it.source == "picture" }?.name
 
-    /** The player moved or clicked: motion right after this is not a movie. */
-    fun inputSent(now: Long) {
-        lastInput = now
-        motionSince = -1
-    }
+    /** The picture moves by itself and may be a movie: send no input until it is clear. */
+    fun looking(now: Long) = watch == null && !signalled && picture.looking(now)
+
+    /** A movie known by the picture has its verdict and still runs. */
+    fun playing(now: Long) = watch?.let { it.decided && it.source == "picture" } == true && picture.moving(now)
+
+    /** The player moved, clicked or let go of a key: the hands are off from now on. */
+    fun inputSent(now: Long) = picture.inputSent(now)
 
     /** One picture. Returns a verdict when this picture settled one. */
     fun observe(thumb: Thumb?, signals: Signals, stage: Stage): MovieResult? {
         val now = signals.nowMs
-        val prev = previous
-        if (thumb != null) {
-            if (prev != null) {
-                val big = ScreenAnalysis.changed(prev.thumb, thumb, 10)
-                if (big > 0.30 && now - lastInput > 1500) {
-                    if (motionSince < 0 || now - lastBigMotion > 900) motionSince = prev.t
-                    lastBigMotion = now
-                } else if (motionSince >= 0 && now - lastBigMotion > 900) motionSince = -1
-            }
-            previous = Sample(now, thumb)
-        }
+        signalled = signals.movie != null
+        if (thumb != null) picture.observe(thumb, now, stage == Stage.STORY)
+        // A movie of the log or a file is not one the picture alone shows: it starts counting after it.
+        if (signalled && signals.movie?.source != "animation") picture.inputSent(now)
 
         var signal = signals.movie
         var w = watch
@@ -83,6 +79,11 @@ class MovieJudge {
             results.removeAll { it.name == name }
             signal = null
         }
+        // What the log or a file says is surer than the picture.
+        if (w != null && signal != null && w.source == "picture" && signal.name !in judged) {
+            watch = null
+            w = null
+        }
         if (w != null && signal != null && w.source != "picture" && signal.name != w.name) {
             val result = close(now)
             start(signal, stage, now)
@@ -91,10 +92,15 @@ class MovieJudge {
         if (w == null) {
             if (signal != null) {
                 if (signal.name !in judged) w = start(signal, stage, now)
-            } else if (!looping && movingFor(now) > 3500 && lastInput < motionSince) {
-                pictureMovies++
-                w = Watch("picture $pictureMovies", "", "picture", stage, motionSince)
-                watch = w
+            } else if (!looping) {
+                val since = picture.movie(now)
+                if (since >= 0) {
+                    w = Watch("picture ${pictureMovies + 1}", "", "picture", stage, since)
+                    // Right after one: the same movie after a quiet moment, counted once.
+                    if (now - pictureGoneAt < 15_000) w.decided = true else pictureMovies++
+                    w.lastChange = now
+                    watch = w
+                }
             }
         }
         // A movie that stopped may be played again later.
@@ -106,18 +112,17 @@ class MovieJudge {
             w.lastSignal = now
             if (signal.name == w.name && signal.format.isNotEmpty()) w.format = signal.format
         }
-        val ended = if (w.source == "picture") now - lastBigMotion > 2500 
-        else now - w.lastSignal > (if (w.loaded) 6000 else 1200) && !(w.loaded && now - w.lastChange < 2500)
+        val ended = if (w.source != "picture")
+            now - w.lastSignal > (if (w.loaded) 6000 else 1200) && !(w.loaded && now - w.lastChange < 2500)
+        // Judged: only the movement of the picture itself counts, or the text of the story would keep it for ever.
+        else if (w.decided) now - maxOf(picture.movedAt, w.start) > 4000
+        else now - w.lastChange > 3000
         if (thumb != null && !ended) sample(w, thumb, now)
-        if (w.source == "picture" && !w.decided && now - w.start > 17_000) {
-            // Long enough to know that it is not one.
-            watch = null
-            motionSince = -1
-            lastInput = now
-            return null
-        }
         if (w.decided) {
-            if (ended) watch = null
+            if (ended) {
+                if (w.source == "picture") pictureGoneAt = now
+                watch = null
+            }
             return null
         }
         if (ended) {
@@ -165,7 +170,7 @@ class MovieJudge {
         val dt = now - last.t
         w.frameMs += dt
         w.intervals++
-        if (ScreenAnalysis.changed(last.thumb, thumb, 10) > 0.25) w.bigChanges++
+        if (w.source == "file" && ScreenAnalysis.changed(last.thumb, thumb, 10) > 0.25) w.bigChanges++
         val moved = ScreenAnalysis.changed(last.thumb, thumb, 8) > 0.004 || ScreenAnalysis.meanDifference(last.thumb, thumb) > 0.8
         if (moved) {
             val gap = now - w.lastChange
@@ -183,13 +188,11 @@ class MovieJudge {
     /** A verdict, or null while more pictures are needed ([ended]: there are no more). */
     private fun decide(w: Watch, now: Long, ended: Boolean): MovieResult? {
         val age = now - w.start
-        // Without a signal there is only the picture: a movie is one that keeps moving as a whole. Anything else was
-        // a transition or an animation, and nothing is said about it.
-        // Never a failure: the picture alone cannot tell a broken movie from a still screen.
+        // Only the picture: it was a movie when it was taken up, so it played if it went on long enough. Never a
+        // failure: the picture alone cannot tell a broken movie from a still screen.
         if (w.source == "picture") {
-            val full = w.intervals > 0 && w.bigChanges >= w.intervals * 0.5
-            if (!ended && age < 15_500) return null
-            return if (full && w.movingMs >= 4000) record(w, now, MovieVerdict.PLAYED) else null
+            if (ended) return if (w.lastChange - w.start >= 6000) record(w, w.lastChange, MovieVerdict.PLAYED) else null
+            return if (age >= 15_000) record(w, now, MovieVerdict.PLAYED) else null
         }
         // Its end is not known, only the picture is left: again never a failure.
         if (w.loaded && now - w.lastSignal > 1200) {

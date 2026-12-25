@@ -20,6 +20,14 @@ class CrashFacts {
     private val modules = HashMap<String, ArrayList<Pair<Long, String>>>()
     private val missing = ArrayList<String>()
     private var lastThread: String? = null
+    private var lockedIn: String? = null
+
+    /**
+     * Where the lock is that a thread of the game waits for in vain: the emulator's or system's DLL, "" elsewhere,
+     * null without such a wait. Alone it proves nothing (idle workers wait like that in games that run fine).
+     */
+    @Synchronized
+    fun lockWait(): String? = lockedIn
 
     /** Null while nothing fatal was seen; the delay lets the lines that explain it arrive. */
     @Synchronized
@@ -49,6 +57,7 @@ class CrashFacts {
         if (line.contains("trace:loaddll:")) loaded(process, line)
         when {
             line.startsWith("wine: ") -> wine(line)
+            line.contains("err:sync:RtlpWaitForCriticalSection") -> lockWaited(line, process)
             line.contains("Unhandled exception code ") && line.contains("err:seh:") ->
                 fatal("the game crashed: an exception nobody handled", line, process)
             line.contains("err:virtual:") && line.contains("stack overflow") || line.contains("err:seh:") && line.contains("stack overflow") ->
@@ -64,6 +73,14 @@ class CrashFacts {
             line.contains("trace:dialog:") && line.contains(" CAPTION L\"") -> caption = VnLogText.wideString(line).orEmpty()
             line.contains("trace:dialog:EndDialog") -> if (thread != null && box?.thread == thread) box = null
         }
+    }
+
+    private fun lockWaited(line: String, process: String?) {
+        if (process == null || programs[process]?.let(::isHelper) == true) return
+        val address = SECTION.find(line)?.groupValues?.get(1)?.toLongOrNull(16) ?: return
+        val name = find(process, address)?.second?.lowercase(java.util.Locale.ROOT)
+        if (name != null && name in EMULATOR) lockedIn = name
+        else if (lockedIn == null) lockedIn = ""
     }
 
     /** Names of programs and the places of their DLLs, to say who crashed and where. */
@@ -96,11 +113,13 @@ class CrashFacts {
     }
 
     private fun module(process: String, address: Long): String? {
-        val (base, name) = modules[process].orEmpty().filter { it.first <= address }.maxByOrNull { it.first } ?: return null
-        // The load lines carry no size: a module far below is not the one.
-        if (address - base >= MODULE_REACH) return null
+        val (base, name) = find(process, address) ?: return null
         return "address ${address.toString(16)} is in $name, offset ${(address - base).toString(16)}"
     }
+
+    /** The load lines carry no size: a module far below is not the one. */
+    private fun find(process: String, address: Long): Pair<Long, String>? = modules[process].orEmpty()
+        .filter { it.first <= address && address - it.first < MODULE_REACH }.maxByOrNull { it.first }
 
     private fun importFailed(line: String) {
         val exe = VnLogText.wideString(line)?.substringAfterLast('\\') ?: return
@@ -156,6 +175,9 @@ class CrashFacts {
         const val MODULE_REACH = 0x2000000L
         val PREFIX = Regex("""^(?:\d+\.\d+:)?(?:([0-9a-f]{4}):)?([0-9a-f]{4}):(?=(?:err|warn|fixme|trace):)""")
         val THREAD = Regex("""\(thread ([0-9a-f]{4})\)|in thread ([0-9a-f]{4})""")
+        val SECTION = Regex("""section (?:0x)?([0-9A-Fa-f]{4,16}) """)
+        /** Where a lock that never comes free is the emulator's fault, not the game's. */
+        val EMULATOR = setOf("wowbox64.dll", "libwow64fex.dll", "libarm64ecfex.dll", "ntdll.dll", "wow64.dll")
         val ADDRESS = Regex("""at address (?:0x)?([0-9A-Fa-f]{4,16})""")
         val LOADED = Regex("""Loaded L"([^"]+)" at (?:0x)?([0-9A-Fa-f]+)""")
         /** Wine's own programs and the app's helpers. */

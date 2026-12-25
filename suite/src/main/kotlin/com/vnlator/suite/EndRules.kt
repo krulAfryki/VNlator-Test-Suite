@@ -41,7 +41,9 @@ object EndRules {
         /** When DirectDraw was reported broken; negative: it was not. */
         val ddrawAtMs: Long,
         /** What CrashFacts, or else HangWatch, found. */
-        val verdict: HangVerdict? = null
+        val verdict: HangVerdict? = null,
+        /** The game still presents frames. */
+        val presenting: Boolean = false
     )
 
     /**
@@ -63,7 +65,7 @@ object EndRules {
             !window && n.activeMs > NO_WINDOW_MS -> End("no window")
             n.ddrawAtMs >= 0 && n.pictureAtMs <= n.ddrawAtMs && n.activeMs - n.ddrawAtMs > DDRAW_MS ->
                 End("DirectDraw does not work and no picture came")
-            window && n.stillMs > STILL_IDLE_MS && n.cpu >= 0 && n.cpu <= IDLE_CPU -> End("hung", hung = true)
+            window && !n.presenting && n.stillMs > STILL_IDLE_MS && n.cpu >= 0 && n.cpu <= IDLE_CPU -> End("hung", hung = true)
             window && !n.pictureSeen && n.activeMs - n.windowAtMs > NO_PICTURE_MS -> End("no picture")
             window && n.stillMs > STILL_MS -> End("the test player did not get any further", stuck = true)
             window && n.activeMs - n.windowAtMs > n.limitMs -> End("time limit of ${n.limitMs / 60_000} minutes")

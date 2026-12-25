@@ -102,7 +102,7 @@ data class TestReport(val device: DeviceInfo, val app: AppBuild, val started: St
             val facts = listOf(game.engine, game.vndb, game.exe, game.setup).filter { it.isNotEmpty() }
             if (facts.isNotEmpty()) out.append(facts.joinToString(", ")).append('\n')
             if (game.reason.isNotEmpty()) out.append("Why: ${game.reason}\n")
-            out.append("Starts ${game.starts}, choices ${game.choices}, text screens ${game.textScreens}, movies in files: ${game.moviesInFiles.name}\n")
+            out.append("Starts ${game.starts}, choices ${game.choices}, text screens ${game.textScreens}, movies in files: ${filesWord(game)}\n")
             for (m in game.movies) out.append("  movie ${m.name} (${m.format}, ${m.source}): ${m.verdict.name}" +
                 String.format(Locale.ROOT, ", %.0f s, %.0f pictures/s", m.seconds, m.changesPerSecond) + "\n")
             for (p in game.problems) out.append("  ! $p\n")
@@ -153,6 +153,11 @@ data class TestReport(val device: DeviceInfo, val app: AppBuild, val started: St
             TestStatus.BROKEN -> "BROKEN"
             TestStatus.NOT_TESTED -> "NOT TESTED"
         }
+
+        /** A movie that was seen counts for more than a search of the folder that found none. */
+        private fun filesWord(game: GameReport) =
+            if (game.moviesInFiles == MoviesInFiles.NONE_FOUND && game.movies.isNotEmpty()) "none found, ${game.movies.size} seen"
+            else game.moviesInFiles.name
 
         private fun movieWord(game: GameReport) = when (movieState(game)) {
             MovieState.WORKS -> "play"

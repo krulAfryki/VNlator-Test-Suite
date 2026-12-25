@@ -117,6 +117,23 @@ class PlayerScreensTest {
         assertTrue("text screens ${player.textScreens}", player.textScreens >= 3)
     }
 
+    @Test fun scenesThatChangeWithTheClicksAreNotWaitedFor() {
+        val game = talkingGame(toolbar = true)
+        val player = game.player()
+        var waited = 0
+        var steps = 0
+        game.play(60_000, player) {
+            steps++
+            if (it.doing == "looking whether this is a movie") {
+                waited++
+                assertTrue("one new picture is not a movie", game.screen.toInt() >= 3)
+            }
+            false
+        }
+        assertTrue("waited $waited of $steps", waited < steps / 3)
+        assertTrue("text screens ${player.textScreens}", player.textScreens >= 20)
+    }
+
     @Test fun linesThatChangeWithTheClicksAreTheStory() {
         val game = talkingGame(toolbar = false)
         game.alike = true

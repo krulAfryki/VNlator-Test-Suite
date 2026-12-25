@@ -23,7 +23,13 @@ data class HangSample(
     val lastInputMs: Long,
     /** Names of all programs in the container, Wine's own too. */
     val programs: Set<String>,
-    val movie: Boolean
+    val movie: Boolean,
+    /** [CrashFacts.lockWait]. */
+    val lockedIn: String? = null,
+    /** Frames the game presents per second; -1: unknown. A dead game presents none. */
+    val fps: Float = -1f,
+    /** The last input was a key, not a click. */
+    val lastInputKey: Boolean = false
 )
 
 /** Why a start is over although the program may still run, with the lines that show it (for the report). */
@@ -48,6 +54,8 @@ class HangWatch {
     private var changedAt = 0L
     private var inputs = 0
     private var countedInput = -1L
+    private val kinds = HashSet<Boolean>()
+    private var presentedAt = -1L
     private var done: HangVerdict? = null
 
     fun sample(s: HangSample): HangVerdict? {
@@ -76,6 +84,7 @@ class HangWatch {
             window = s.windowSeen
             resetAt = now
             inputs = 0
+            kinds.clear()
         }
         val load = s.threads?.busiest ?: s.cpu
         // Unknown load counts as work: nothing is called idle without having been measured.
@@ -83,12 +92,18 @@ class HangWatch {
 
         // The picture as it is now came at this time; inputs sent after it had no effect so far.
         val changed = now - s.stillMs
-        if (changed > changedAt + SAME_MS) inputs = 0
+        if (changed > changedAt + SAME_MS) { inputs = 0; kinds.clear() }
         changedAt = changed
-        if (s.lastInputMs >= 0 && s.lastInputMs > maxOf(changed, resetAt) && (inputs == 0 || s.lastInputMs - countedInput >= INPUT_GAP_MS)) {
-            inputs++
-            countedInput = s.lastInputMs
+        if (s.lastInputMs >= 0 && s.lastInputMs > maxOf(changed, resetAt)) {
+            kinds.add(s.lastInputKey)
+            if (inputs == 0 || s.lastInputMs - countedInput >= INPUT_GAP_MS) {
+                inputs++
+                countedInput = s.lastInputMs
+            }
         }
+        if (s.fps > PRESENTING_FPS) presentedAt = now
+        // An engine that goes on rendering lives, whatever its picture does: the player cannot get on, no more.
+        val presenting = presentedAt >= 0 && now - presentedAt <= PRESENTING_MS
 
         val busy = load >= BUSY
         val quiet = load >= 0 && load < QUIET
@@ -103,13 +118,19 @@ class HangWatch {
             }
         }
         val still = minOf(s.stillMs, now - resetAt)
+        // A lock that does not come free, and all signs of standing: said with where it is.
+        if (!presenting && s.lockedIn != null && still >= LOCKED_MS && s.cpu >= 0 && s.cpu < LOCKED_CPU && inputs >= INPUTS) return end(
+            if (s.lockedIn.isEmpty()) "the game is deadlocked: it did not react to $inputs inputs for ${seconds(still)}"
+            else "the emulator is deadlocked (${s.lockedIn})", HangVerdict.Kind.HUNG, *facts(s))
         if (s.blank) {
             val limit = when { busy -> BLANK_BUSY_MS; quiet -> BLANK_MS; else -> BLANK_WORKING_MS }
             return if (still > limit)
                 end("the picture stayed empty for ${seconds(still)}", HangVerdict.Kind.STUCK_BLACK, *facts(s)) else null
         }
-        val limit = if (busy) IGNORING_BUSY_MS else IGNORING_MS
-        return if (still > limit && inputs >= INPUTS && s.cpu >= 0)
+        // In the story a still picture that eats clicks may only want a key, or the other way round: both, and longer.
+        val story = s.stage == Stage.STORY
+        val limit = if (busy) IGNORING_BUSY_MS else if (story) IGNORING_STORY_MS else IGNORING_MS
+        return if (!presenting && still > limit && inputs >= INPUTS && (!story || kinds.size > 1) && s.cpu >= 0)
             end("the game did not react to $inputs inputs for ${seconds(still)}", HangVerdict.Kind.HUNG, *facts(s)) else null
     }
 
@@ -144,7 +165,12 @@ class HangWatch {
         const val SETTLED_MS = 10_000L
         const val IGNORING_MS = 60_000L
         const val IGNORING_BUSY_MS = 120_000L
+        const val IGNORING_STORY_MS = 90_000L
+        const val PRESENTING_FPS = 5f
+        const val PRESENTING_MS = 5_000L
         const val INPUTS = 3
+        const val LOCKED_MS = 60_000L
+        const val LOCKED_CPU = 15.0
         /** Inputs closer than this are one attempt (a click and its key). */
         const val INPUT_GAP_MS = 3_000L
         /** Jitter of the time of the last picture change. */

@@ -78,6 +78,27 @@ class LogFacts(private val clock: () -> Long = System::currentTimeMillis) {
     }
 }
 
+/**
+ * The frame rate from the app's meter, which also counts GDI and DirectDraw pictures; X11 presents (the log) do not.
+ * A still screen (under half a frame a second) is left out. No Android code.
+ */
+class FrameRates {
+    private var sum = 0.0
+    private var count = 0
+    private var last = -1000L
+    var min = 0.0
+        private set
+    val avg get() = if (count > 0) sum / count else 0.0
+
+    fun sample(fps: Float, nowMs: Long) {
+        if (fps <= 0.5f || nowMs - last < 1000) return
+        last = nowMs
+        sum += fps
+        count++
+        if (min == 0.0 || fps < min) min = fps.toDouble()
+    }
+}
+
 /** CPU use and load per thread and decoder threads of the game's processes, from /proc. No Android code. */
 class ProcessFacts(private val root: File = File("/proc"), private val ticksPerSecond: Long = 100) {
     /** [threads] is null until there is a sample to compare with. */

@@ -1,7 +1,6 @@
 package com.vnlator.suite
 
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.os.SystemClock
 import android.util.Log
 import android.view.MotionEvent
@@ -32,6 +31,7 @@ class TestSession private constructor(
     private val game = state.games[index]
     private val facts = LogFacts()
     private val movieLog = MovieLog(SystemClock::elapsedRealtime)
+    private val frameRates = FrameRates()
     @Volatile private var pids = emptyList<Int>()
     private val hangWatch = HangWatch()
     private val crashFacts = CrashFacts()
@@ -67,6 +67,7 @@ class TestSession private constructor(
     @Volatile private var activeMs = 0L
     private var windowAtMs = -1L
     private var lastInputActiveMs = -1L
+    private var lastInputKey = false
     private var stage = Stage.STARTING
     private var target: Pair<Float, Float>? = null
     private var doing = ""
@@ -263,7 +264,7 @@ class TestSession private constructor(
         var seenAlive = 0L
         var aliveAt = 0L
         var changedAtMs = 0L
-        var hash = 0L
+        val still = StillPicture()
         var movieShots = 0
         var movieName: String? = null
         var nextMovieShot = 0L
@@ -306,6 +307,8 @@ class TestSession private constructor(
             last = now
 
             val window = running.windowSeen
+            val fps = if (window) running.fps() else -1f
+            frameRates.sample(fps, activeMs)
             if (window && windowAtMs < 0) { windowAtMs = activeMs; changedAtMs = activeMs; event("first window") }
             pids = running.programs().map { it.pid }
             if (pids.isNotEmpty()) { seenAlive = now; aliveAt = now }
@@ -315,8 +318,7 @@ class TestSession private constructor(
             if (frame != null) {
                 blank = Blank.of(frame.pixels, frame.width, frame.height) != null
                 if (!blank) { pictureSeen = true; pictureAtMs = activeMs }
-                val h = coarseHash(frame)
-                if (h != hash) { hash = h; changedAtMs = activeMs }
+                if (still.changed(Thumb.of(frame), running.pointer())) changedAtMs = activeMs
             }
             val stillMs = activeMs - changedAtMs
             val gone = guestExit || seenAlive > 0 && now - aliveAt > GONE_MS
@@ -335,7 +337,9 @@ class TestSession private constructor(
                 screenshot(stage.name.lowercase())
             }
             // Three pictures of each movie: at its start, two and five seconds later.
+            // One that only the picture shows gets its pictures too.
             val movie = seenMovie?.takeIf { it.source != "animation" }
+                ?: player.pictureMovie?.let { MovieSignal("picture", it, "") }
             if (movie != null && movie.name != movieName) { movieName = movie.name; movieShots = 0; nextMovieShot = now }
             if (movie != null && movieShots < 3 && now >= nextMovieShot) {
                 screenshot("movie${moviesBefore}_${movieShots}")
@@ -343,13 +347,16 @@ class TestSession private constructor(
                 nextMovieShot = now + if (movieShots == 1) 2000 else 3000
             }
             if (movie == null && movieName != null) { movieName = null; moviesBefore++ }
+            // The aim of an earlier screen is not the movie's.
+            if (player.judging) target = null
             show(HudState.Mode.AUTO, sample.cpu, (stillMs / 1000).toInt(),
                 movie?.let { listOf(it.name, it.format).filter(String::isNotEmpty).joinToString(" ") }.orEmpty())
             act(step.acts)
 
             val seconds = activeMs / 1000.0
             val verdict = crashFacts.verdict(activeMs) ?: hangWatch.sample(HangSample(activeMs, window, stillMs, blank, sample.cpu,
-                sample.threads, stage, lastInputActiveMs, running.allPrograms().mapTo(HashSet()) { it.name }, movie != null))
+                sample.threads, stage, lastInputActiveMs, running.allPrograms().mapTo(HashSet()) { it.name }, movie != null,
+                crashFacts.lockWait(), fps, lastInputKey))
             if (verdict != null) {
                 screenshot("end")
                 verdict.evidence.take(12).forEach { problem("evidence: $it") }
@@ -359,7 +366,8 @@ class TestSession private constructor(
             }
             // The time limit does not cut a movie in two.
             val end = EndRules.decide(EndRules.Now(activeMs, windowAtMs, gone, step.stage == Stage.FINISHED, stillMs,
-                sample.cpu, if (player.judging) limitMs + MOVIE_GRACE_MS else limitMs, pictureSeen, pictureAtMs, ddrawAtMs))
+                sample.cpu, if (player.judging) limitMs + MOVIE_GRACE_MS else limitMs, pictureSeen, pictureAtMs, ddrawAtMs,
+                presenting = fps > 5f))
             if (end != null) {
                 screenshot("end")
                 val why = if (!end.stuck) end.why else end.why + " (screen: " + stage.name.lowercase() +
@@ -417,6 +425,8 @@ class TestSession private constructor(
             if (!window) outcome = Outcome.NO_START
             reason = why
         }
+        // Getting into the story is not playing when it stops there for good.
+        if (outcome == Outcome.HUNG && reached == Stage.STORY) reason = "hung after ${seconds.toInt()} s in the story: $reason"
         if (skippedByUser) {
             // Short of the title screen a skipped start says nothing about the game.
             if (outcome != Outcome.PLAYS && outcome != Outcome.REACHES_TITLE) outcome = Outcome.NOT_TESTED
@@ -440,8 +450,8 @@ class TestSession private constructor(
             textScreens = player?.textScreens ?: 0,
             moviesInFiles = movieState,
             movies = movies,
-            fpsAvg = facts.fpsAvg,
-            fpsMin = facts.fpsMin,
+            fpsAvg = frameRates.avg.takeIf { it > 0 } ?: facts.fpsAvg,
+            fpsMin = frameRates.min.takeIf { it > 0 } ?: facts.fpsMin,
             problems = synchronized(problems) { problems.toList() },
             timeline = synchronized(timeline) { timeline.toList() })
         val result = AttemptResult(outcome, reason, setupText, report.toJson())
@@ -494,7 +504,8 @@ class TestSession private constructor(
 
     // ---- input ----
 
-    private fun input() {
+    private fun input(key: Boolean) {
+        lastInputKey = key
         lastInputAt = SystemClock.elapsedRealtime()
         lastInputActiveMs = activeMs
     }
@@ -512,7 +523,7 @@ class TestSession private constructor(
         if (!move(x, y)) return
         // Engines that poll once a frame must see the pointer there before the button, and the button for a while.
         Thread.sleep(60)
-        input()
+        input(false)
         synchronized(this) { heldButtons.add(button); running.button(button, true) }
         Thread.sleep(holdMs)
         synchronized(this) { running.button(button, false); heldButtons.remove(button) }
@@ -521,7 +532,7 @@ class TestSession private constructor(
     @Synchronized
     private fun press(key: Key) {
         val code = code(key)
-        input()
+        input(true)
         heldKeys.add(code)
         running.key(code, true)
     }
@@ -578,18 +589,6 @@ class TestSession private constructor(
             }
             if (index < 0) return null
             return TestSession(host, running, store, state, index)
-        }
-
-        /** The picture reduced to 32 x 18 cells of rough grey: noise and a blinking cursor do not change it. */
-        fun coarseHash(frame: Frame): Long {
-            var hash = 1125899906842597L
-            for (j in 0 until 18) for (i in 0 until 32) {
-                val x = (i * frame.width + frame.width / 2) / 32
-                val y = (j * frame.height + frame.height / 2) / 18
-                val p = frame.pixels[y * frame.width + x]
-                hash = 31 * hash + ((Color.red(p) + Color.green(p) + Color.blue(p)) / 3 shr 5)
-            }
-            return hash
         }
 
         private fun code(key: Key) = when (key) {
