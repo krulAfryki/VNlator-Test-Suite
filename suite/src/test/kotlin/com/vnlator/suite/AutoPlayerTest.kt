@@ -52,6 +52,23 @@ class AutoPlayerTest {
         assertEquals(1, game.clickedTitle.first())
     }
 
+    @Test fun clicksWhereCtrlDoesNotSkip() {
+        for (two in listOf(false, true)) {
+            val game = SyntheticGame(ctrlDead = true, twoClicks = two)
+            val player = AutoPlayer()
+            val time = game.play(player)
+            assertTrue("two clicks $two: line ${game.line}, choice ${game.choice}", game.choice >= 0)
+            assertTrue("learned ${player.learned}", player.learned.startsWith("skip=click"))
+            assertTrue("took $time ms", time < 90_000)
+        }
+    }
+
+    @Test fun remembersThatClickingWorked() {
+        val game = SyntheticGame(ctrlDead = true)
+        val time = game.play(AutoPlayer(options = PlayerOptions(learned = "skip=click")))
+        assertTrue("took $time ms", game.choice >= 0 && time < 60_000)
+    }
+
     @Test fun words() {
         assertEquals(2, PlayerWords.match("は じ め か ら", PlayerWords.normalize("はじめから")))
         assertEquals(2, PlayerWords.match("ＮＥＷ ＧＡＭＥ", PlayerWords.normalize("NEW GAME")))

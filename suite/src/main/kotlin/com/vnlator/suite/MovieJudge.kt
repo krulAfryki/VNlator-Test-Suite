@@ -70,8 +70,19 @@ class MovieJudge {
             previous = Sample(now, thumb)
         }
 
-        val signal = signals.movie
+        var signal = signals.movie
         var w = watch
+        val looping = signal?.source == "animation"
+        if (signal != null && looping) {
+            // A background that starts over is no movie of the story: nothing is kept of it.
+            val name = signal.name
+            if (w != null && (w.name == name || w.source == "picture")) {
+                watch = null
+                w = null
+            }
+            results.removeAll { it.name == name }
+            signal = null
+        }
         if (w != null && signal != null && w.source != "picture" && signal.name != w.name) {
             val result = close(now)
             start(signal, stage, now)
@@ -80,7 +91,7 @@ class MovieJudge {
         if (w == null) {
             if (signal != null) {
                 if (signal.name !in judged) w = start(signal, stage, now)
-            } else if (movingFor(now) > 3500 && lastInput < motionSince) {
+            } else if (!looping && movingFor(now) > 3500 && lastInput < motionSince) {
                 pictureMovies++
                 w = Watch("picture $pictureMovies", "", "picture", stage, motionSince)
                 watch = w
@@ -91,7 +102,10 @@ class MovieJudge {
         if (w == null) return null
 
         if (!signals.alive) return finish(now, crashed = true)
-        if (signal != null) w.lastSignal = now
+        if (signal != null) {
+            w.lastSignal = now
+            if (signal.name == w.name && signal.format.isNotEmpty()) w.format = signal.format
+        }
         val ended = if (w.source == "picture") now - lastBigMotion > 2500 
         else now - w.lastSignal > (if (w.loaded) 6000 else 1200) && !(w.loaded && now - w.lastChange < 2500)
         if (thumb != null && !ended) sample(w, thumb, now)

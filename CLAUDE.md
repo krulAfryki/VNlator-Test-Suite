@@ -31,9 +31,9 @@ branch). The app implements `SuiteHost`, `HostGame`, `RunningGame`; the suite `T
 | `TestSession` | one start of a game: pictures, player, input, result |
 | `SessionHud`, `ManualControl` | diagnostic display (what the reader saw, aim, pointer, hang signs) and the user's hand on the mouse; every touch goes to `SessionHud.handleTouch` first |
 | `RunController`, `TestRun`, `RunStore` | the run on disk (the app restarts after every game), settings and saves |
-| `AutoPlayer`, `HoverProbe`, `PlayerWords`, `ScreenAnalysis`, `EngineSkip` | playing without a person (no Android code) |
+| `AutoPlayer`, `Choices`, `HoverProbe`, `PlayerWords`, `ScreenAnalysis`, `EngineSkip` | playing without a person (no Android code); choices, skipping (Ctrl, else clicking) |
 | `EndRules`, `HangWatch`, `CrashFacts` | when a start is over: crash lines of Wine, winedbg, error boxes, a picture that stands |
-| `MovieJudge`, `GameSignals` | movies, message boxes, CPU and threads |
+| `MovieJudge`, `MovieLog`, `OpenMovies`, `MovieReads`, `GameSignals` | movies (Wine's log, open or just read files of engines with their own player, the picture), message boxes, CPU and threads |
 | `Ocr*` | text reader (lab/ocr.md) |
 | `TestReport`, `ReportZip`, `Status`, `Json` | the report |
 

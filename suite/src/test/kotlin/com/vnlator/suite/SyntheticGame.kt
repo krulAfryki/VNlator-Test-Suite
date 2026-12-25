@@ -28,7 +28,10 @@ class Canvas(val width: Int = 320, val height: Int = 180) {
  * Logo, title with three entries that light up under the pointer, a movie, story lines, one choice, a movie.
  * [darkStart]: the first entry does not light up and the second does nothing.
  */
-class SyntheticGame(private val movieBeforeStory: Boolean = false, private val darkStart: Boolean = false) {
+class SyntheticGame(private val movieBeforeStory: Boolean = false, private val darkStart: Boolean = false,
+                    /** [ctrlDead]: skipping unread text is off. [twoClicks]: a click completes the line, the next goes on. */
+                    private val ctrlDead: Boolean = false, private val twoClicks: Boolean = false) {
+    private var complete = false
     var screen = "logo"
     private var since = 0L
     private var now = 0L
@@ -84,6 +87,11 @@ class SyntheticGame(private val movieBeforeStory: Boolean = false, private val d
     }
 
     private fun next() {
+        if (twoClicks && !complete) {
+            complete = true
+            return
+        }
+        complete = false
         line++
         lastLine = now
         if (line >= 30) to("choice")
@@ -91,7 +99,7 @@ class SyntheticGame(private val movieBeforeStory: Boolean = false, private val d
 
     fun at(time: Long): Frame {
         now = time
-        if (screen == "story" && ctrl && now - lastLine > 80) next()
+        if (screen == "story" && ctrl && !ctrlDead && now - lastLine > 80) next()
         if (screen == "logo" && now - since > 3000) to("title")
         if (screen == "prologue" && now - since > 9000) to("story")
         val c = Canvas()
@@ -108,6 +116,7 @@ class SyntheticGame(private val movieBeforeStory: Boolean = false, private val d
                 c.scenery(2 + line / 10)
                 c.fill(0.05f, 0.72f, 0.95f, 0.96f, 0x101030)
                 // A line of text: a different pattern for every line.
+                if (complete) c.fill(0.08f, 0.86f, 0.6f, 0.92f, 0xF0F0F0)
                 for (i in 0 until 30) if ((line * 7 + i * 3) % 5 < 3) c.fill(0.08f + i * 0.028f, 0.76f, 0.1f + i * 0.028f, 0.82f, 0xF0F0F0)
             }
             "choice" -> {

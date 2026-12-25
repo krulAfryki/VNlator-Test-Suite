@@ -31,10 +31,14 @@ class TestSession private constructor(
     private val hostGame = running.game
     private val game = state.games[index]
     private val facts = LogFacts()
+    private val movieLog = MovieLog(SystemClock::elapsedRealtime)
+    @Volatile private var pids = emptyList<Int>()
     private val hangWatch = HangWatch()
     private val crashFacts = CrashFacts()
     private val problems = LinkedHashSet<String>()
     private val timeline = ArrayList<TimelineEvent>()
+    /** What worked in this game, kept between runs. */
+    private val learnedFile = File(host.dataDir, "learned/${game.containerId}-${Integer.toHexString(game.shortcutPath.hashCode())}")
     private val shotDir = File(store.runDir(state.id), "shots/$index")
     private val ended = AtomicBoolean(false)
     private val heldKeys = LinkedHashSet<HostKey>()
@@ -86,6 +90,7 @@ class TestSession private constructor(
             // Not the test's own lines.
             if (!line.startsWith("[testlab]")) {
                 facts.onLine(line)
+                movieLog.onLine(line)
                 crashFacts.onLine(line)
                 if (!line.startsWith("[vnperf]")) lastLog = line.take(200)
             }
@@ -225,11 +230,30 @@ class TestSession private constructor(
     private fun createPlayer(): AutoPlayer = AutoPlayer(
         OcrReader.create(host.suiteDir),
         PlayerOptions(stopAfterStoryMovie = state.options.afterMovie == AfterMovie.NEXT_GAME,
-            engine = hostGame.engineId.ifEmpty { null }),
+            engine = hostGame.engineId.ifEmpty { null },
+            learned = learnedFile.takeIf { it.isFile }?.readText()),
         { grab(BIG_WIDTH) })
 
     private fun loop(player: AutoPlayer) {
-        val processes = ProcessFacts(movieFiles)
+        val processes = ProcessFacts()
+        val files = OpenMovies(movieFiles)
+        // The game's open files, on a thread of their own.
+        Thread({
+            val reads = MovieReads(movieFiles, files)
+            reads.start()
+            while (alive) {
+                try {
+                    files.poll(pids, SystemClock.elapsedRealtime())
+                    Thread.sleep(500)
+                } catch (e: InterruptedException) {
+                    break
+                } catch (e: Exception) {
+                    Log.w(TAG, "open files", e)
+                    break
+                }
+            }
+            reads.stop()
+        }, "VnTestFiles").apply { isDaemon = true; start() }
         val limitMs = state.options.minutes * 60_000L
         var last = SystemClock.elapsedRealtime()
         var beat = 0L
@@ -283,7 +307,7 @@ class TestSession private constructor(
 
             val window = running.windowSeen
             if (window && windowAtMs < 0) { windowAtMs = activeMs; changedAtMs = activeMs; event("first window") }
-            val pids = running.programs().map { it.pid }
+            pids = running.programs().map { it.pid }
             if (pids.isNotEmpty()) { seenAlive = now; aliveAt = now }
             val sample = processes.sample(pids, now, facts.movieName(60_000))
             val frame = if (window) grab(SMALL_WIDTH) else null
@@ -296,7 +320,10 @@ class TestSession private constructor(
             }
             val stillMs = activeMs - changedAtMs
             val gone = guestExit || seenAlive > 0 && now - aliveAt > GONE_MS
-            val signals = Signals(now, window, !gone, sample.movie, sample.cpu, facts.openDialog(), movieCount)
+            // The log knows most, then the open file, then the decoder threads.
+            val seenMovie = movieLog.signal() ?: files.signal ?: sample.movie
+            movieLog.failures().forEach { problem("movie would not open: $it") }
+            val signals = Signals(now, window, !gone, seenMovie, sample.cpu, facts.openDialog(), movieCount)
             val step = player.step(frame, signals)
             stage = step.stage
             bestStage = maxOf(bestStage, step.stage)
@@ -308,7 +335,7 @@ class TestSession private constructor(
                 screenshot(stage.name.lowercase())
             }
             // Three pictures of each movie: at its start, two and five seconds later.
-            val movie = sample.movie
+            val movie = seenMovie?.takeIf { it.source != "animation" }
             if (movie != null && movie.name != movieName) { movieName = movie.name; movieShots = 0; nextMovieShot = now }
             if (movie != null && movieShots < 3 && now >= nextMovieShot) {
                 screenshot("movie${moviesBefore}_${movieShots}")
@@ -330,8 +357,9 @@ class TestSession private constructor(
                 finish(player, verdict.why, pictureSeen, windowAtMs >= 0, verdict = verdict)
                 return
             }
+            // The time limit does not cut a movie in two.
             val end = EndRules.decide(EndRules.Now(activeMs, windowAtMs, gone, step.stage == Stage.FINISHED, stillMs,
-                sample.cpu, limitMs, pictureSeen, pictureAtMs, ddrawAtMs))
+                sample.cpu, if (player.judging) limitMs + MOVIE_GRACE_MS else limitMs, pictureSeen, pictureAtMs, ddrawAtMs))
             if (end != null) {
                 screenshot("end")
                 val why = if (!end.stuck) end.why else end.why + " (screen: " + stage.name.lowercase() +
@@ -371,6 +399,7 @@ class TestSession private constructor(
                        skippedByUser: Boolean = false) {
         if (!ended.compareAndSet(false, true)) return
         player?.finish(SystemClock.elapsedRealtime())
+        player?.let { try { learnedFile.apply { parentFile?.mkdirs() }.writeText(it.learned) } catch (e: java.io.IOException) { Log.w(TAG, "learned", e) } }
         val movies = player?.movies.orEmpty()
         val seconds = activeMs / 1000.0
         val reached = maxOf(bestStage, stage)
@@ -536,6 +565,7 @@ class TestSession private constructor(
         /** Back pauses the player; a stray press must not stall the run for good. */
         private const val PAUSE_MS = 3 * 60_000L
         private const val SUSPICIOUS_S = 20
+        private const val MOVIE_GRACE_MS = 30_000L
         private const val GONE_MS = 8_000L
 
         /** The session of this game, when it was started by the run that is going on. */

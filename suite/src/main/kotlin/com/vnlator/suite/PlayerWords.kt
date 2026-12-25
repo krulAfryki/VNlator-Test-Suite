@@ -60,6 +60,7 @@ object PlayerWords {
     val OK = list("OK", "決定", "確定", "はい", "確認", "进入", "確认", "次へ", "NEXT", "进行", "開始")
     val AGREE = list("同意する", "同意します", "AGREE", "I AGREE", "ACCEPT", "18歳以上", "はい、18歳以上です", "I AM OVER 18")
     val SKIP = list("SKIP", "スキップ", "早送り", "快进", "跳过", "스킵")
+    val AUTO = list("AUTO", "オート", "自動", "自动", "오토")
     val BACK = list("戻る", "BACK", "RETURN", "閉じる", "CLOSE", "返回", "やめる", "CANCEL", "キャンセル")
 
     /** Headings of the save and load screens. */

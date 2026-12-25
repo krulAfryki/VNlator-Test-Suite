@@ -1,9 +1,6 @@
 package com.vnlator.suite
 
 import java.io.File
-import java.io.IOException
-import java.nio.file.Files
-import java.util.Locale
 
 /** What Wine's output and the app's own log lines say while a game runs. Called from many threads. No Android code. */
 class LogFacts(private val clock: () -> Long = System::currentTimeMillis) {
@@ -81,9 +78,8 @@ class LogFacts(private val clock: () -> Long = System::currentTimeMillis) {
     }
 }
 
-/** CPU use and load per thread, decoder threads and open movie files of the game's processes, from /proc. No Android code. */
-class ProcessFacts(private val movieFiles: Set<String> = emptySet(), private val root: File = File("/proc"),
-                   private val ticksPerSecond: Long = 100) {
+/** CPU use and load per thread and decoder threads of the game's processes, from /proc. No Android code. */
+class ProcessFacts(private val root: File = File("/proc"), private val ticksPerSecond: Long = 100) {
     /** [threads] is null until there is a sample to compare with. */
     class Sample(val cpu: Double, val movie: MovieSignal?, val running: Boolean, val threads: ThreadLoad? = null)
 
@@ -110,28 +106,7 @@ class ProcessFacts(private val movieFiles: Set<String> = emptySet(), private val
         before = ticks
         beforeAt = nowMs
         val format = MovieThreads.format(threads.map { it.name })
-        val file = pids.firstNotNullOfOrNull { openMovie(it) }
-        val movie = when {
-            file != null -> MovieSignal("file", file, format.orEmpty())
-            format != null -> MovieSignal("wine", logName, format)
-            else -> null
-        }
+        val movie = if (format != null) MovieSignal("wine", logName, format) else null
         return Sample(cpu, movie, pids.isNotEmpty(), load)
-    }
-
-    /** The name of a movie file the process has open. */
-    private fun openMovie(pid: Int): String? {
-        for (link in File(root, "$pid/fd").listFiles().orEmpty()) {
-            val target = try { Files.readSymbolicLink(link.toPath()).toString() } catch (e: IOException) { continue }
-                catch (e: UnsupportedOperationException) { continue }
-            val name = target.substringAfterLast('/')
-            if (target in movieFiles || name.substringAfterLast('.', "").lowercase(Locale.ROOT) in EXTENSIONS) return name
-        }
-        return null
-    }
-
-    private companion object {
-        /** Only what nothing else is stored in; other movies are matched by their path. */
-        val EXTENSIONS = setOf("mpg", "mpeg", "m1v", "m2v", "wmv", "mp4", "m4v", "mov", "webm", "ogv", "mkv")
     }
 }

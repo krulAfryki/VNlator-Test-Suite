@@ -10,7 +10,9 @@ data class PlayerOptions(
     /** Say FINISHED as soon as a movie of the story has a verdict. */
     val stopAfterStoryMovie: Boolean = true,
     /** Engine id of core/VnEngine.kt, for [EngineSkip]. */
-    val engine: String? = null
+    val engine: String? = null,
+    /** [AutoPlayer.learned] of an earlier start of this game. */
+    val learned: String? = null
 )
 
 /** A piece of text the player sees, as fractions of the picture; [chosen] after it was clicked. For the overlay. */
@@ -48,6 +50,18 @@ class AutoPlayer(
     private val judge = MovieJudge()
     private val engine = EngineSkip.of(options.engine)
     val movies: List<MovieResult> get() = judge.results
+    /** A movie is being judged: not the moment to end the game. */
+    val judging: Boolean get() = judge.running
+    private val animations = HashSet<String>()
+    /** Samples in a row in which most of the picture changed. */
+    private var sweeping = 0
+    private var sweepThumb: Thumb? = null
+
+    /** What worked in this game, for [PlayerOptions.learned] of its next start. */
+    val learned: String
+        get() = "skip=${if (clickMode || !useCtrl || ctrlFailures >= 2) "click" else "ctrl"}" +
+            finder.learned?.let { ";choice=${it.first},${it.second}" }.orEmpty()
+
 
     private val ownExecutor: ExecutorService? = if (reader != null && ocrExecutor == null)
         Executors.newSingleThreadExecutor { Thread(it, "testlab-ocr").apply { isDaemon = true } } else null
@@ -116,18 +130,33 @@ class AutoPlayer(
     private var progressThumb: Thumb? = null
     private var ladder = 0
     private var ctrlSince = 0L
+    /** Lines gone by since Ctrl went down; [ctrlStalled]: it stood still, is that Ctrl or the story? */
     private var ctrlProgress = 0
+    private var ctrlStalled = false
     private var ctrlFailures = 0
     private var clickMode = false
     private var clickModeCount = 0
+    /** Clicking: the pause between two clicks follows what the game takes. */
+    private var clickEvery = 300L
+    private var clickOpen = false
+    private var clicksUnanswered = 0
+    private var clickDead = 0
+    private var autoPressed = false
     private var toggleCheck: Thumb? = null
     private var toggleRight = false
     private var skipPressed = false
     private var sameSince = 0L
     private var sameThumb: Thumb? = null
 
-    private class Choice(val key: Thumb, var next: Int)
+    private class Choice(val key: Thumb, val words: String, var next: Int)
     private val choiceMemory = ArrayList<Choice>()
+    private val finder = ChoiceFinder()
+    /** Options that did nothing however often they were clicked, and the choice that is waiting for its answer. */
+    private val deadChoices = HashSet<String>()
+    private var answered: ChoiceGroup? = null
+    /** A group that is not sure to be a choice: does it react to the pointer? */
+    private class Check(val group: ChoiceGroup, var before: Thumb? = null, var moved: Boolean = false)
+    private var check: Check? = null
     private var rightClicked: Thumb? = null
     private var rightClicks = 0
 
@@ -136,6 +165,17 @@ class AutoPlayer(
 
     private var dialogText: String? = null
     private var dialogTries = 0
+
+    init {
+        for (part in options.learned.orEmpty().split(';')) {
+            if (part == "skip=click") {
+                clickMode = true
+                ctrlFailures = 2
+            }
+            val at = part.removePrefix("choice=").takeIf { it != part }?.split(',')?.mapNotNull { it.toFloatOrNull() }
+            if (at?.size == 2) finder.learned = at[0] to at[1]
+        }
+    }
 
     override fun step(frame: Frame?, signals: Signals): Step {
         now = signals.nowMs
@@ -166,6 +206,7 @@ class AutoPlayer(
             note("first picture")
         }
 
+        signals.movie?.let { if (it.source == "animation" && animations.add(it.name)) note("looping animation: ${it.name}") }
         if (signals.movie != null && !judge.running) movieCutByCtrl = ctrlHeld
         val verdict = judge.observe(t, signals, stage)
         if (verdict != null) {
@@ -202,11 +243,15 @@ class AutoPlayer(
         if (signals.dialog != null) return finishStep(dialog(signals.dialog), 1200)
         dialogText = null
 
+        check?.let { return checkStep(it, t) }
+
         probe?.let { p ->
             // Words that arrive while probing are better than the probe.
             val read = readResult
             if (!p.choicesOnly && read != null && (stage == Stage.INTRO || stage == Stage.TITLE) && ScreenAnalysis.similar(read.key, t, 0.1) &&
                 (best(read.boxes, PlayerWords.NEW_GAME) != null || best(read.boxes, PlayerWords.LAUNCH) != null)) {
+                probe = null
+            } else if (stage == Stage.STORY && read != null && ScreenAnalysis.similar(read.key, t, 0.2) && choices(read.boxes, t).any { it.score >= ChoiceFinder.STRONG }) {
                 probe = null
             } else return probeStep(p, t)
         }
@@ -263,9 +308,13 @@ class AutoPlayer(
     private fun handedBack(acts: MutableList<Act>) {
         handBack = false
         ctrlHeld = false
+        ctrlStalled = false
+        clickOpen = false
         acts.add(Act.Release(Key.CTRL))
         probe = null
         probeDone = null
+        check = null
+        answered = null
         movieSkip = 0
         toggleCheck = null
         titleChecking = false
@@ -336,7 +385,8 @@ class AutoPlayer(
         if (readBusy || t.isBlank) return null
         // New screen: read it when it stands still, or when it never does.
         val settled = readWanted || calmFor >= 600 || now - readSince > 5000
-        if (!settled || (stage == Stage.STORY && ctrlHeld && now - progressAt < 1200)) return null
+        // With Ctrl held the story is read now and then: a picture that never stands still may hide a choice.
+        if (!settled || (stage == Stage.STORY && ctrlHeld && now - progressAt < 1200 && now - readSince < 3000)) return null
         val big = (if (ocrFrame != null) ocrFrame.invoke() else lastFrame) ?: return null
         val copy = Frame(big.width, big.height, big.pixels.copyOf())
         readBusy = true
@@ -487,15 +537,35 @@ class AutoPlayer(
 
         // A menu that opened over the story.
         if (stage == Stage.STORY) {
+            finder.observe(boxes)
+            answered?.let { last ->
+                // Its words are gone: that is what a choice of this game looks like.
+                if (last.boxes.none { b -> PlayerWords.normalize(b.text) in wordsNow }) {
+                    val h = last.boxes[0].bottom - last.boxes[0].top
+                    finder.learned = h to last.boxes.map { it.centerX }.average().toFloat()
+                    answered = null
+                }
+            }
             val back = best(boxes, PlayerWords.BACK)
             if (menu >= 2 && back != null) return click(back, "menu closed")
             val decide = best(boxes, PlayerWords.OK)
             if (decide != null && PlayerWords.says(all, PlayerWords.ASKS_NAME)) return click(decide, "name accepted")
-            val options = choiceBoxes(boxes)
-            if (options.isNotEmpty()) return choose(t, options.map { it.centerX to it.centerY }, options.joinToString(" / ") { it.text })
-            if (!skipPressed && ctrlFailures >= 2) best(boxes, PlayerWords.SKIP)?.let {
+            val groups = choices(boxes, t)
+            val sure = groups.firstOrNull { it.score >= ChoiceFinder.STRONG }
+            if (sure != null) return chooseGroup(t, sure)
+            val doubtful = groups.firstOrNull()
+            if (doubtful != null && now - progressAt > 2000) {
+                check = Check(doubtful)
+                return checkStep(check!!, t)
+            }
+            // Only when clicking does not get on either.
+            if (!skipPressed && ctrlFailures >= 2 && clickDead >= 2) best(boxes, PlayerWords.SKIP)?.let {
                 skipPressed = true
                 return click(it, "the game's skip button")
+            }
+            if (!autoPressed && skipPressed && clickDead >= 4) best(boxes, PlayerWords.AUTO)?.let {
+                autoPressed = true
+                return click(it, "the game's auto button")
             }
         }
         return null
@@ -590,23 +660,50 @@ class AutoPlayer(
         return if (free(x, y)) x to y else null
     }
 
-    /** Lines that look like the choices of a story: a few short, centred lines above the text window. */
-    internal fun choiceBoxes(boxes: List<TextBox>): List<TextBox> {
-        val centred = boxes.filter {
-            abs(it.centerX - 0.5f) < 0.12f && it.centerY in 0.08f..0.68f && it.right - it.left < 0.8f &&
-                PlayerWords.normalize(it.text).length in 1..40
-        }.sortedBy { it.centerY }
-        if (centred.size !in 2..6) return emptyList()
-        // Lines of one paragraph sit close together; choice buttons have room between them.
-        for (i in 1 until centred.size) {
-            val gap = centred[i].top - centred[i - 1].bottom
-            if (gap < (centred[i].bottom - centred[i].top) * 0.3f) return emptyList()
+    /** Lines that look like the choices of a story. */
+    internal fun choiceBoxes(boxes: List<TextBox>): List<TextBox> =
+        choices(boxes, null).firstOrNull { it.score >= ChoiceFinder.STRONG }?.boxes.orEmpty()
+
+    private fun choices(boxes: List<TextBox>, t: Thumb?): List<ChoiceGroup> =
+        finder.find(boxes, t, single = now - progressAt > 2500).filterNot { it.key in deadChoices }
+
+    private fun chooseGroup(t: Thumb, group: ChoiceGroup): Step {
+        answered = group
+        val memory = choiceMemory.find { it.words == group.key }
+        // Every option tried and one once more: these are no buttons.
+        if (memory != null && memory.next > group.boxes.size) {
+            deadChoices.add(group.key)
+            answered = null
+            note("clicking these did nothing: ${group.boxes.joinToString(" / ") { it.text }}")
+            return Step(stage, emptyList(), 200, takeNote())
         }
-        // The same for the short last line of a paragraph, which is not centred (full-screen text).
-        if (centred.any { c ->
-                boxes.any { it !== c && it.left < c.right && it.right > c.left && it.top > c.centerY && it.top - c.bottom < (c.bottom - c.top) * 0.3f }
-            }) return emptyList()
-        return centred
+        return choose(t, group.boxes.map { it.centerX to it.centerY }, group.boxes.joinToString(" / ") { it.text }, group.key)
+    }
+
+    /** Park the pointer, look, put it on the option, look again: a button answers. */
+    private fun checkStep(c: Check, t: Thumb): Step {
+        val first = c.group.boxes[0]
+        val acts = ArrayList<Act>()
+        release(acts)
+        judge.inputSent(now)
+        if (c.before == null && !c.moved) {
+            c.moved = true
+            acts.add(Act.Move(HoverProbe.PARK_X, HoverProbe.PARK_Y))
+            return Step(stage, acts, 300, takeNote())
+        }
+        val before = c.before
+        if (before == null) {
+            c.before = t
+            acts.add(Act.Move(first.centerX, first.centerY))
+            return Step(stage, acts, 350, takeNote())
+        }
+        check = null
+        val h = first.bottom - first.top
+        val around = Area(first.left - h, first.top - h / 2, first.right + h, first.bottom + h / 2)
+        if (ScreenAnalysis.changed(before, t, 14, around) > 0.15) return chooseGroup(t, c.group)
+        deadChoices.add(c.group.key)
+        note("no button answers there: ${first.text}")
+        return Step(stage, acts, 200, takeNote())
     }
 
     // ---- actions ----
@@ -673,7 +770,7 @@ class AutoPlayer(
     }
 
     private fun skipMovie(signals: Signals): Step {
-        val still = signals.movie != null || judge.movingFor(now) > 500
+        val still = signals.movie != null && signals.movie.source != "animation" || judge.movingFor(now) > 500
         val act = when {
             movieSkip == 1 -> Act.Click(0.97f, 0.45f)
             !still -> null
@@ -819,6 +916,9 @@ class AutoPlayer(
     /** The picture is another one than the title menu's. */
     private fun leftTitle(menu: Thumb?, t: Thumb) = menu != null && !t.isBlank && !ScreenAnalysis.similar(menu, t, 0.25)
 
+    /** Tests start behind the title. */
+    internal fun startInStory() = intoStory("story")
+
     private fun intoStory(why: String) {
         titleChecking = false
         lostPlace = false
@@ -890,8 +990,20 @@ class AutoPlayer(
             return Step(stage, emptyList(), 300, takeNote())
         }
 
+        // Sample after sample the whole picture changes: maybe a movie of the engine's own. Hands off long enough to see.
+        sweeping = if (sweepThumb?.let { ScreenAnalysis.changed(it, t, 10) > 0.3 } == true) sweeping + 1 else 0
+        sweepThumb = t
+        if (sweeping >= 3) {
+            sweeping = 0
+            val acts = ArrayList<Act>()
+            release(acts)
+            quietUntil = now + 3600
+            progressAt = quietUntil
+            return Step(stage, acts, 150, takeNote())
+        }
+
         val before = progressThumb
-        if (before == null || ScreenAnalysis.changed(before, t, 20) > 0.006) {
+        if (before == null || advanced(before, t)) {
             if (before != null && now - countedAt > 1000) {
                 textScreens++
                 countedAt = now
@@ -899,7 +1011,21 @@ class AutoPlayer(
             progressThumb = t
             progressAt = now
             ladder = 0
-            if (ctrlHeld && now - ctrlSince > 300) ctrlProgress++
+            if (ctrlHeld && now - ctrlSince > 300 && ++ctrlProgress >= 5) ctrlFailures = 0
+            // Clicking got on where Ctrl did not.
+            if (ctrlStalled && !ctrlHeld && before != null) {
+                ctrlStalled = false
+                if (++ctrlFailures >= 2 && !clickMode) {
+                    clickMode = true
+                    note("Ctrl does not skip here: clicking through the story")
+                }
+            }
+            if (clickOpen) {
+                clickOpen = false
+                clicksUnanswered = 0
+                clickDead = 0
+                clickEvery = (clickEvery - 40).coerceAtLeast(150)
+            }
         }
         // Progress that leads nowhere (an animated screen at a choice) counts as standing still.
         val same = sameThumb
@@ -917,21 +1043,17 @@ class AutoPlayer(
             }
         }
 
-        val stuck = now - progressAt > 2500 || now - sameSince > 45_000
+        // Held for a while and hardly a line has gone by: no faster than without.
+        val idle = ctrlHeld && now - ctrlSince > 5000 && now - ctrlSince < 6000 && ctrlProgress < 3
+        val stuck = idle || now - progressAt > 2500 || now - sameSince > 45_000
         if (!stuck) {
-            if (clickMode || !useCtrl) {
-                clickModeCount++
-                val act = if (clickModeCount % 5 == 0) Act.Tap(Key.ENTER, 60) else Act.Click(0.5f, 0.86f, 60)
-                // Ctrl may work after all, in another scene.
-                if (clickModeCount % 80 == 0) clickMode = false
-                judge.inputSent(now)
-                return Step(stage, listOf(act), 300, takeNote())
-            }
+            if (clickMode || !useCtrl) return clickOn()
             val acts = ArrayList<Act>()
-            if (engine.ctrl && useCtrl && !ctrlHeld && now >= quietUntil) {
+            if (engine.ctrl && !ctrlHeld && now >= quietUntil) {
                 acts.add(Act.Press(Key.CTRL))
                 ctrlHeld = true
                 ctrlSince = now
+                ctrlProgress = 0
                 judge.inputSent(now)
             } else if (ctrlHeld && now - ctrlSince > 12_000) {
                 // Some engines only notice a new press (after a scene change or a lost focus).
@@ -945,11 +1067,14 @@ class AutoPlayer(
         if (ctrlHeld) {
             val acts = ArrayList<Act>()
             release(acts)
-            if (ladder == 0) ctrlFailures++
-            if (ctrlFailures >= 3 && ctrlProgress < ctrlFailures) clickMode = true
+            ctrlStalled = ladder == 0
+            // Straight on to a click in the text window (or the next thing to try).
+            progressAt = now - 3000
             return Step(stage, acts, 200, takeNote())
         }
         if (now - sameSince > 45_000) sameSince = now
+        if (ladder == 0 && clickOpen) clickDead++
+        clickOpen = false
         val s = ladder++ % 9
         progressAt = now - 1000
         fun act(vararg acts: Act, wait: Long = 1500): Step {
@@ -958,7 +1083,7 @@ class AutoPlayer(
             return Step(stage, acts.toList(), wait, takeNote())
         }
         return when (s) {
-            0 -> act(Act.Click(0.5f, 0.86f), wait = 900)
+            0 -> act(Act.Click(0.5f, textY()), wait = 900)
             1 -> act(Act.Tap(Key.ENTER), wait = 900)
             2 -> if (engine.hover) startProbe(t, choicesOnly = true) else act(Act.Click(0.5f, 0.4f))
             3 -> act(Act.Click(0.5f, 0.5f))
@@ -984,11 +1109,36 @@ class AutoPlayer(
         }
     }
 
+    /** Low in the text window: choices are above it. */
+    private fun textY() = finder.textArea?.let { (it.bottom - 0.07f).coerceIn(0.8f, 0.92f) } ?: 0.86f
+
+    /** One click, then a look: never so fast that a choice could be taken along. */
+    private fun clickOn(): Step {
+        if (now < quietUntil) return Step(stage, emptyList(), 200, takeNote())
+        clickModeCount++
+        if (clickOpen && ++clicksUnanswered >= 2) clickEvery = (clickEvery + 100).coerceAtMost(700)
+        clickOpen = true
+        val act = if (clickModeCount % 5 == 0) Act.Tap(Key.ENTER, 60) else Act.Click(0.5f, textY(), 60)
+        // Ctrl may work after all, in another scene: one more try.
+        if (useCtrl && clickModeCount % 80 == 0) {
+            clickMode = false
+            ctrlFailures = 1
+        }
+        judge.inputSent(now)
+        return Step(stage, listOf(act), clickEvery, takeNote())
+    }
+
+    /** The story went on: in the text window where it is known, so that falling snow is not taken for text. */
+    private fun advanced(before: Thumb, t: Thumb): Boolean {
+        val area = finder.textArea ?: return ScreenAnalysis.changed(before, t, 20) > 0.006
+        return ScreenAnalysis.changed(before, t, 40, area) > 0.012 || ScreenAnalysis.changed(before, t, 20) > 0.35
+    }
+
     /** Takes a choice: the first one, another one when the same screen comes back. */
-    private fun choose(t: Thumb, at: List<Pair<Float, Float>>, what: String): Step {
-        var memory = choiceMemory.find { ScreenAnalysis.similar(it.key, t, 0.05) }
+    private fun choose(t: Thumb, at: List<Pair<Float, Float>>, what: String, words: String = ""): Step {
+        var memory = choiceMemory.find { if (words.isEmpty()) ScreenAnalysis.similar(it.key, t, 0.05) else it.words == words }
         if (memory == null) {
-            memory = Choice(t, 0)
+            memory = Choice(t, words, 0)
             choiceMemory.add(memory)
         }
         val index = memory.next % at.size
@@ -1022,6 +1172,7 @@ class AutoPlayer(
         val known = if (!choicesOnly && menuKey?.let { ScreenAnalysis.similar(it, t, 0.15) } == true) menu else emptyList()
         // Where lettering is, or looks to be, before the grid.
         val words = lastBoxes.filter { PlayerWords.matchAny(it.text, PlayerWords.FORBIDDEN) == 0 }
+            .filterNot { stage == Stage.STORY && finder.isArt(TextBox(it.text, it.left, it.top, it.right, it.bottom, 1f)) }
             .map { (it.left + it.right) / 2 to (it.top + it.bottom) / 2 }
         val first = if (choicesOnly) emptyList() else words.take(8) + ScreenAnalysis.textBlobs(t)
         val p = HoverProbe(choicesOnly, known, first)
